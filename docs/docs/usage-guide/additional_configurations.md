@@ -305,6 +305,29 @@ reply endpoint.
 
 With `persistent_comment=true` (the default for both commands), a rerun updates the earlier result where it was first posted, which may be a different discussion; `/review` also posts a short link to it in the new command's discussion.
 
+## Talk to PR-Agent on GitLab without slash commands
+
+Two Host settings let a GitLab note reach PR-Agent without starting with `/` (both off by default). Set them
+in the Host configuration; a repository's `.pr_agent.toml` cannot change them, because they decide which notes
+cause model calls.
+
+```toml
+[gitlab]
+mention_aliases = ["pr-agent"]
+answer_replies_in_own_threads = true
+```
+
+With `mention_aliases`, a note that starts with `@pr-agent review` runs `/review`, and `@pr-agent why is this
+slow?` runs `/ask` with the rest of the note as the question. A mention later in the note does nothing. Use the
+GitLab username of the token PR-Agent posts with, so the mention autocompletes and notifies nobody else.
+
+With `answer_replies_in_own_threads`, a reply in a discussion that PR-Agent opened, such as an inline finding,
+is answered in that discussion. The earlier notes of the discussion are sent with the reply, so the answer knows
+which finding it is about. Replies in discussions started by people are ignored, as are PR-Agent's own notes.
+Each answer is one model call, so a long back-and-forth costs as much as the same number of `/ask` commands.
+
+Free text from either route is passed as the question only; it cannot carry `--section.key=value` overrides.
+
 ## Resolve outdated GitLab inline threads
 
 Each inline suggestion is anchored to the MR head commit it was posted against. When a later push moves the head, GitLab marks that thread as belonging to an outdated diff version: it renders empty, loses its `Resolve` control, and can then only be closed through the API, so superseded suggestions pile up on a long-lived MR. To have PR-Agent resolve those threads before it publishes a fresh batch of inline suggestions, enable (default: `false`):

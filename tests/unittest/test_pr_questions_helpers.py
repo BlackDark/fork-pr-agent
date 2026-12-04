@@ -573,6 +573,66 @@ class TestPublishPrAnswer:
         provider.reply_to_comment_from_comment_id.assert_not_called()
 
 
+class TestGitlabRoutedReplyAnswersInThread:
+    """A reply routed from a GitLab discussion is answered there, with the discussion as history."""
+
+    @staticmethod
+    def _gitlab_provider():
+        provider = MagicMock(spec=GitLabProvider)
+        provider.supports_threaded_pr_questions.return_value = False
+        return provider
+
+    def test_routed_reply_is_answered_in_its_discussion(self):
+        settings = get_settings()
+        saved = snapshot_settings(("comment_id",))
+        provider = self._gitlab_provider()
+        pr = _make_pr_questions(git_provider=provider)
+        try:
+            settings.set("comment_id", "disc-1")
+            with request_cycle_context({"thread_reply_question": True}):
+                pr._publish_answer("answer")
+        finally:
+            restore_settings(saved)
+
+        provider.reply_to_comment_from_comment_id.assert_called_once_with("disc-1", "answer")
+        provider.publish_comment.assert_not_called()
+
+    def test_typed_top_level_ask_keeps_publishing_a_note(self):
+        settings = get_settings()
+        saved = snapshot_settings(("comment_id",))
+        provider = self._gitlab_provider()
+        pr = _make_pr_questions(git_provider=provider)
+        try:
+            settings.set("comment_id", "disc-1")
+            with request_cycle_context({}):
+                pr._publish_answer("answer")
+        finally:
+            restore_settings(saved)
+
+        provider.publish_comment.assert_called_once_with("answer")
+        provider.reply_to_comment_from_comment_id.assert_not_called()
+
+    def test_routed_reply_reads_the_discussion_before_the_reply(self):
+        settings = get_settings()
+        saved = snapshot_settings(("comment_id", "origin_comment_id", "pr_questions.use_conversation_history"))
+        provider = self._gitlab_provider()
+        provider.get_review_thread_comments.return_value = [
+            SimpleNamespace(id=1, body="**SQL Injection** at line 20", user=SimpleNamespace(login="pr-agent")),
+        ]
+        pr = _make_pr_questions(git_provider=provider)
+        try:
+            settings.set("comment_id", "disc-1")
+            settings.set("origin_comment_id", 99)
+            settings.set("pr_questions.use_conversation_history", True)
+            with request_cycle_context({"thread_reply_question": True}):
+                history = pr._load_conversation_history()
+        finally:
+            restore_settings(saved)
+
+        assert history == "1. pr-agent: **SQL Injection** at line 20"
+        provider.get_review_thread_comments.assert_called_once_with("disc-1")
+
+
 class TestLoadPrConversationHistory:
     def test_formats_prior_comments_and_skips_current_question(self):
         settings = get_settings()

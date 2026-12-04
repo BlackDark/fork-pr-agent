@@ -28,7 +28,7 @@ from pr_agent.git_providers.request_timeout import get_http_request_timeout, ref
 from pr_agent.git_providers.utils import apply_host_settings, apply_repo_settings
 from pr_agent.log import LoggingFormat, get_logger, setup_logger
 from pr_agent.secret_providers import get_secret_provider, validate_secret_provider_setting
-from pr_agent.servers import lambda_handoff
+from pr_agent.servers import gitlab_note_routing, lambda_handoff
 from pr_agent.servers.request_body_limit import create_server_app
 from pr_agent.servers.utils import (
     auto_feedback_disabled,
@@ -680,7 +680,13 @@ async def process_gitlab_event(data: dict, log_context: dict):
             comment_id = data.get('object_attributes', {}).get('id')
             get_logger().info(f"A comment has been added to a merge request: {url}")
             body = data.get('object_attributes', {}).get('note')
+            routed = False
             if not is_command_comment(body):
+                routed_body = await _route_non_command_note(body, data, url)
+                routed = routed_body is not None
+                if routed:
+                    body = routed_body
+            if not routed and not is_command_comment(body):
                 # A plain comment whose first word happens to be a command name must not
                 # dispatch a command: the dispatcher strips an optional leading slash.
                 get_logger().info("Ignoring comment not starting with /")
@@ -690,10 +696,10 @@ async def process_gitlab_event(data: dict, log_context: dict):
             discussion_id = data.get('object_attributes', {}).get('discussion_id')
             command = body.split(maxsplit=1)[0].lower() if isinstance(body, str) and body.strip() else ""
             note_type = data.get('object_attributes', {}).get('type')
-            if (discussion_id and command_takes_comment_id(command) and (
+            if (isinstance(body, str) and discussion_id and command_takes_comment_id(command) and (
                     not note_type or (note_type == "DiscussionNote" and command in ("/ask", "/ask_question")))):
                 body = f"{body} --comment_id={discussion_id}"
-            if note_type == 'DiffNote' and is_ask_command_comment(body):
+            if not routed and note_type == 'DiffNote' and is_ask_command_comment(body):
                 # /ask on a whole file asks about that file; on lines it becomes /ask_line
                 body = handle_file_question(body, data, url) or handle_ask_line(body, data)
 
@@ -722,6 +728,45 @@ async def process_gitlab_event(data: dict, log_context: dict):
             # Offload outcome HTTP requests while preserving request-scoped settings.
             await asyncio.to_thread(
                 provider.react_to_outcome, comment_id, bool(result) and not command_failed())
+
+
+async def _route_non_command_note(body, data, mr_url):
+    """The command an opted-in mention or own-thread reply stands for, or ``None``.
+
+    Both settings are host-only (see ``gitlab_note_routing``), so they are read before repository
+    settings apply. The thread lookup costs one API call; it runs only when the reply route is on
+    and the note is a reply in a discussion.
+    """
+    attributes = data.get('object_attributes') or {}
+    discussion_id = attributes.get('discussion_id')
+    is_reply = bool(discussion_id) and attributes.get('type') in ('DiscussionNote', 'DiffNote')
+    if not (gitlab_note_routing.may_be_mention(body) or is_reply):
+        # Loading host settings may fetch an external config; ordinary notes must not cost that.
+        return None
+    await asyncio.to_thread(apply_host_settings)
+    command = gitlab_note_routing.mention_to_command(body, gitlab_note_routing.mention_aliases())
+    if command:
+        get_logger().info("Routing a PR-Agent mention to a command")
+        return command
+    if not (is_reply and gitlab_note_routing.answer_replies_in_own_threads()):
+        return None
+    question = gitlab_note_routing.reply_to_question(body, discussion_id, attributes.get('id'))
+    if not question:
+        return None
+    try:
+        provider = get_git_provider_with_context(pr_url=mr_url)
+        notes = await asyncio.to_thread(
+            lambda: provider.mr.discussions.get(discussion_id).attributes.get('notes') or [])
+        own_user_id = await _get_bot_user_id()
+    except Exception as e:
+        get_logger().warning(f"Could not inspect the discussion of a reply: {type(e).__name__}")
+        return None
+    if not gitlab_note_routing.is_reply_in_own_thread(notes, attributes.get('id'), own_user_id):
+        return None
+    get_logger().info("Answering a reply in a PR-Agent discussion")
+    # PRQuestions reads this to answer in the discussion and to load its earlier notes.
+    context["thread_reply_question"] = True
+    return question
 
 
 def handle_file_question(body, data, mr_url):

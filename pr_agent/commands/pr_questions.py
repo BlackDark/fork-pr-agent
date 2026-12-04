@@ -218,14 +218,23 @@ class PRQuestions:
         if file_comment_id:
             return self.git_provider.reply_to_comment_from_comment_id(file_comment_id, answer)
         comment_id = get_settings().get("comment_id", "")
-        if comment_id and self.git_provider.supports_threaded_pr_questions():
+        if comment_id and self._answers_in_thread():
             return self.git_provider.reply_to_comment_from_comment_id(comment_id, answer)
         return self.git_provider.publish_comment(answer)
+
+    def _answers_in_thread(self) -> bool:
+        """Whether the answer goes into the ``comment_id`` thread, with that thread as history.
+
+        Azure DevOps always threads; a GitLab reply routed by ``gitlab_note_routing`` marks the
+        request context instead.
+        """
+        return (self.git_provider.supports_threaded_pr_questions()
+                or (context.exists() and bool(context.get("thread_reply_question"))))
 
     def _load_conversation_history(self) -> str:
         file_question = context.get("file_question_path") if context.exists() else None
         supports_history = (self.git_provider.supports_line_question_history() if file_question
-                            else self.git_provider.supports_threaded_pr_questions())
+                            else self._answers_in_thread())
         if not supports_history or not get_settings().pr_questions.use_conversation_history:
             return ""
         comment_id = (context["file_question_comment_id"] if file_question

@@ -381,6 +381,10 @@ feedback_on_draft_pr = false
 publish_review_as_thread = false
 # Reply in the triggering GitLab discussion for `/review`, `/improve`, or `/ask` (true/false); see docs/docs/usage-guide/additional_configurations.md.
 reply_to_trigger_comment = false
+# Host-only. Names (without "@") that run a command when a note starts with "@<name> <command>"; see additional_configurations.md.
+mention_aliases = []
+# Host-only. Answer a plain reply in a discussion PR-Agent opened as /ask in that discussion (true/false).
+answer_replies_in_own_threads = false
 # When pr_code_suggestions.committable_code_suggestions is true, queue each suggestion as a GitLab draft
 # note and publish them all together in one batch (like GitLab's own "start a review" flow) instead of
 # posting each as its own live discussion - and its own notification - as soon as it's created.
