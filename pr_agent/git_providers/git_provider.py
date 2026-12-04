@@ -1231,6 +1231,41 @@ class GitProvider(ABC):
         lazy_reversed = getattr(comments, "reversed", None)
         return lazy_reversed if lazy_reversed is not None else list(reversed(list(comments)))
 
+    def hide_outdated_agent_comments(self, identities: list[str], keep_ids: set, *,
+                                     retired_identities: Iterable[str] = ()) -> int:
+        """Hide PR-Agent comments a newer command made outdated and return how many changed.
+
+        Of each identity in ``identities`` only the newest PR-Agent comment stays visible. Every comment of a
+        ``retired_identities`` entry is hidden. Providers that cannot hide comments return 0.
+        """
+        return 0
+
+    def _outdated_agent_comments(self, identities: Iterable[str], keep_ids: set,
+                                 retired_identities: Iterable[str]) -> list[tuple[Any, str]]:
+        """Return (comment, identity) pairs to hide, newest first, skipping comments whose author is unverified."""
+        wanted = tuple(dict.fromkeys(identities))
+        retired = frozenset(retired_identities)
+        seen = set()
+        selected = []
+        for comment in self.get_issue_comments_newest_first():
+            body = GitProvider._get_comment_body(comment)
+            identity = next((candidate for candidate in wanted if comment_matches_identity(body, candidate)), None)
+            if identity is None:
+                continue
+            try:
+                authored = self.is_comment_authored_by_pr_agent(comment)
+            except Exception as e:
+                get_logger().warning(f"Skipping an outdated comment whose author cannot be verified, error: {e}")
+                continue
+            if not authored:
+                continue
+            newest = identity not in seen
+            seen.add(identity)
+            if (newest and identity not in retired) or getattr(comment, "id", None) in keep_ids:
+                continue
+            selected.append((comment, identity))
+        return selected
+
     def _iter_persistent_comments(
         self,
         identifiers,

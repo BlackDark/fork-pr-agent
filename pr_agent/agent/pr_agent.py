@@ -19,6 +19,8 @@ from pr_agent.algo.ai_handlers.litellm_ai_handler import LiteLLMAIHandler
 from pr_agent.algo.cli_args import CliArgs
 from pr_agent.algo.command_words import _split_command
 from pr_agent.algo.comment_identity import (
+    PRCommandNoticeIdentity,
+    PRStatusIdentity,
     add_comment_identity,
     comment_matches_identity,
 )
@@ -236,6 +238,34 @@ def _record_status_result(git_provider, action: str) -> None:
         cost_usd=cost_usd,
         partial_cost_usd=known_cost,
     ))
+
+
+def _hide_outdated_comments(command, action: str) -> None:
+    """Hide the PR-Agent notices and status comments that this successful command made outdated. Never raises."""
+    settings = get_settings()
+    if not (_as_bool_setting(settings.config.get("publish_output", True), default=True)
+            and _as_bool_setting(settings.config.get("hide_outdated_comments", True), default=True,
+                                 setting_name="config.hide_outdated_comments")):
+        return
+    git_provider = getattr(command, "git_provider", None)
+    if git_provider is None:
+        return
+    identities = [
+        PRCommandNoticeIdentity.REVIEW_FAILURE.value,
+        PRCommandNoticeIdentity.UNCHANGED_DIFF.value,
+        PRCommandNoticeIdentity.AUTO_SKIP.value,
+    ]
+    retired = []
+    if command2class[action] is PRReviewer:
+        # A completed review settles the failure and skip notices.
+        retired += [PRCommandNoticeIdentity.REVIEW_FAILURE.value, PRCommandNoticeIdentity.AUTO_SKIP.value]
+    try:
+        if status_comment.status_mode(git_provider) == "review":
+            identities.append(PRStatusIdentity.STATUS.value)
+            retired.append(PRStatusIdentity.STATUS.value)
+        git_provider.hide_outdated_agent_comments(identities, set(), retired_identities=retired)
+    except Exception as e:
+        get_logger().warning(f"Failed to hide outdated PR-Agent comments, error: {e}")
 
 
 def _record_token_metrics(action: str, git_provider: str) -> None:
@@ -577,6 +607,7 @@ class PRAgent:
                     span.set_attribute("error.type", "command_execution_failed")
                 else:
                     span.set_status(StatusCode.OK)
+                    await asyncio.to_thread(_hide_outdated_comments, command, action)
                 return True
         finally:
             if language_overridden:

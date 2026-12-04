@@ -224,6 +224,7 @@ CLI_HOST_ONLY_KEYS_BY_SECTION = {
         "concise_output",
         "enable_custom_labels",
         "fallback_models",
+        "hide_outdated_comments",
         "include_pr_labels",
         "model_prices",
         "num_retries",
