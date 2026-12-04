@@ -1121,6 +1121,7 @@ class PRReviewer:
                     get_logger().exception(f"Failed to remove review progress comment, error: {e}")
             if review_completed and not review_failed:
                 self._publish_merge_recommendation_status()
+                self._set_reviewer_state_from_verdict()
             if review_failed:
                 # Record the failure here, where `review_failed` is consumed: the branches above
                 # set it and go on to publish a failure comment instead of raising, so the run
@@ -1223,6 +1224,21 @@ class PRReviewer:
                 f"Failed to publish review check run, error: {error}"
             )
             return False
+
+    def _set_reviewer_state_from_verdict(self) -> None:
+        """Mirror the computed verdict in PR-Agent's reviewer state, when the host opts in."""
+        settings = get_settings()
+        if not (settings.config.publish_output
+                and _as_bool(settings.get("gitlab.reviewer_state_from_verdict", False))):
+            return
+        verdict = getattr(self, "_merge_recommendation_status", None)
+        if not verdict:
+            get_logger().info("No computed merge verdict; reviewer state left unchanged")
+            return
+        try:
+            self.git_provider.set_own_reviewer_state(verdict)
+        except Exception as e:
+            get_logger().warning(f"Setting the reviewer state failed: {type(e).__name__}")
 
     def _publish_merge_recommendation_status(self) -> None:
         recommendation = getattr(self, "_merge_recommendation_status", None)

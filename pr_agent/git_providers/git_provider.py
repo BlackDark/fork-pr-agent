@@ -1460,6 +1460,13 @@ class GitProvider(ABC):
     def revoke_auto_approval(self, reason: str) -> bool:
         return False
 
+    def set_own_reviewer_state(self, state: str) -> bool:
+        """Add PR-Agent as a reviewer and set its review state; ``state`` is a merge verdict.
+
+        Providers without reviewer states return False.
+        """
+        return False
+
     def get_head_ci_status(self, sha: str | None = None) -> str | None:
         """Return the head CI state for `sha` (or the PR head SHA if None).
 

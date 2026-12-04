@@ -1787,6 +1787,42 @@ class GitLabProvider(GitProvider):
                     get_logger().exception(f"Failed to withdraw auto-approval: {unapprove_error}")
             return False
 
+    # GitLab's reviewer states for a merge verdict; "approved" stays with auto_approve.
+    _REVIEWER_STATE_BY_VERDICT = {
+        "changes_required": "requested_changes",
+        "needs_review": "reviewed",
+        "no_concerns_found": "reviewed",
+    }
+
+    def set_own_reviewer_state(self, state: str) -> bool:
+        """Add the token's user as a reviewer and set its review state from the merge verdict.
+
+        ``changes_required`` sets "Requested changes", which blocks the merge until the same user
+        approves; any other verdict sets "Reviewed", which lifts that block. Draft notes publish
+        with the state in one call (GitLab 19.1+), so no extra note or email is sent.
+        """
+        reviewer_state = self._REVIEWER_STATE_BY_VERDICT.get(state)
+        if reviewer_state is None:
+            get_logger().warning(f"Cannot map merge verdict {state!r} to a GitLab reviewer state")
+            return False
+        own_user_id = self._get_own_user_id()
+        if own_user_id is None:
+            return False
+        try:
+            reviewer_ids = [r.get("id") for r in (getattr(self.mr, "reviewers", None) or []) if isinstance(r, dict)]
+            if own_user_id not in reviewer_ids:
+                self.mr.reviewer_ids = [*reviewer_ids, own_user_id]
+                self.mr.save()
+            # mr.project_id is numeric; id_project is a "group/repo" path that needs URL-encoding.
+            self.gl.http_post(
+                f"/projects/{self.mr.project_id}/merge_requests/{self.mr.iid}/draft_notes/bulk_publish",
+                post_data={"reviewer_state": reviewer_state},
+            )
+            return True
+        except (GitlabError, RequestException, AttributeError) as e:
+            get_logger().warning(f"Could not set the GitLab reviewer state to {reviewer_state}: {e}")
+            return False
+
     def revoke_auto_approval(self, reason: str) -> bool:
         """Withdraw PR-Agent's approval from the merge request."""
         try:

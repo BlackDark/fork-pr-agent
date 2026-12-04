@@ -820,6 +820,12 @@ an account reserved for PR-Agent. With `publish_output` off, nothing is approved
 GitHub does not let an account approve a pull request it opened. GitLab can also reject approval by the merge
 request author according to the project's approval settings. Other git providers are not supported yet.
 
+**GitLab reviewer state.** With the host setting `gitlab.reviewer_state_from_verdict = true`, each completed
+`/review` adds PR-Agent as a reviewer of the merge request and sets its review state from the computed verdict:
+`changes_required` sets "Requested changes", which blocks the merge until the same user approves; `needs_review`
+and `no_concerns_found` set "Reviewed", which lifts that block. A formal approval still comes only from
+`enable_auto_approval`. Needs GitLab 19.1 or later.
+
 **Suggested rollout**
 
 1. Enable `require_merge_recommendation`, `require_risk_assessment`, and `publish_merge_recommendation_status` on
