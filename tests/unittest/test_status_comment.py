@@ -1,5 +1,6 @@
 """One editable status comment per pull request, with MR-wide token totals."""
 
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -75,7 +76,8 @@ def test_failed_command_is_marked_and_still_counted():
 
     [body] = _status_bodies(provider)
     assert "❌ Last: `/review`" in body
-    assert sc.parse_state(body)["totals"] == {"input": 100, "output": 0, "calls": 1}
+    assert sc.parse_state(body)["totals"]["input"] == 100
+    assert sc.parse_state(body)["totals"]["calls"] == 1
 
 
 def test_a_status_marker_from_another_user_is_not_reused():
@@ -183,3 +185,66 @@ def test_a_comment_argument_cannot_toggle_the_status_comment():
     from pr_agent.algo.cli_args import CliArgs
 
     assert CliArgs.validate_user_args(["--config.status_comment"])[0] is False
+
+
+PRICED = {"anthropic/claude-sonnet-5-5": {"input": 2, "output": 10}}
+
+
+def test_priced_commands_show_cost_per_row_and_a_total(monkeypatch):
+    monkeypatch.setitem(get_settings().config, "model_prices", PRICED)
+    provider = _Provider()
+
+    sc.update(provider, lambda s: sc.record_result(
+        s, "review", True, 4410, 1102, 1, "anthropic/claude-sonnet-5-5", cost_usd=Decimal("0.01984")))
+    sc.update(provider, lambda s: sc.record_result(
+        s, "ask", True, 1000, 100, 1, "anthropic/claude-sonnet-5-5", cost_usd=Decimal("0.003")))
+
+    [body] = _status_bodies(provider)
+    assert "| $0.003 |" in body
+    assert "| $0.02 |" in body
+    assert "in 2 AI call(s) · ≈ $0.02" in body
+
+
+def test_command_without_a_price_shows_n_a_and_makes_the_total_a_lower_bound(monkeypatch):
+    monkeypatch.setitem(get_settings().config, "model_prices", PRICED)
+    provider = _Provider()
+
+    sc.update(provider, lambda s: sc.record_result(
+        s, "review", True, 100, 10, 1, "anthropic/claude-sonnet-5-5", cost_usd=Decimal("0.0004")))
+    sc.update(provider, lambda s: sc.record_result(s, "ask", True, 100, 10, 1, "openai/unknown"))
+
+    [body] = _status_bodies(provider)
+    assert "| n/a |" in body
+    assert "· ≥ $0.0004" in body
+
+
+def test_empty_price_table_renders_no_cost(monkeypatch):
+    monkeypatch.setitem(get_settings().config, "model_prices", {})
+    provider = _Provider()
+
+    sc.update(provider, lambda s: sc.record_result(s, "review", True, 100, 10, 1, "m"))
+
+    [body] = _status_bodies(provider)
+    assert "$" not in body
+    assert "Cost" not in body
+
+
+def test_state_written_before_costs_existed_still_renders_with_prices(monkeypatch):
+    monkeypatch.setitem(get_settings().config, "model_prices", PRICED)
+    legacy = {"version": 1, "running": None, "commands": [
+        {"command": "review", "ok": True, "at": "2026-01-01 00:00 UTC", "input": 100, "output": 10, "model": "m"},
+    ], "totals": {"input": 100, "output": 10, "calls": 1}}
+    state = sc.parse_state(sc._encode_state(legacy))
+
+    body = sc.render(sc.record_result(state, "ask", True, 1, 1, 1, "m", cost_usd=Decimal("0.5")))
+
+    assert "· ≥ $0.50" in body
+    assert "| n/a |" in body
+
+
+@pytest.mark.parametrize("cost, text", [
+    (Decimal(0), "$0.00"), (Decimal("0.01984"), "$0.02"), (Decimal("1.5"), "$1.50"),
+    (Decimal("0.000412"), "$0.0004"), (Decimal("0.0009999"), "$0.0010"),
+])
+def test_cost_formatting_keeps_one_significant_digit(cost, text):
+    assert sc._format_cost(cost) == text

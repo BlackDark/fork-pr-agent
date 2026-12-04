@@ -88,3 +88,9 @@ ai_calls = "AI কল"
 estimated_cost = "আনুমানিক API খরচ"
 cost_unavailable = "পাওয়া যায়নি (কোনো কলের খরচ গণনা করা যায়নি)"
 cost_partial = "আংশিক: খরচ গণনা করা সফল কলের সংখ্যা: {priced}; মোট সফল কলের সংখ্যা: {calls}"
+
+[status_comment]
+cost_column = "Cost"
+cost_unknown = "n/a"
+cost_total = "· ≈ {cost}"
+cost_total_lower_bound = "· ≥ {cost}"

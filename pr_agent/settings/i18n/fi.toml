@@ -88,3 +88,9 @@ ai_calls = "Tekoälykutsut"
 estimated_cost = "Arvioitu API-kustannus"
 cost_unavailable = "ei saatavilla (yhdenkään kutsun hintaa ei voitu määrittää)"
 cost_partial = "osittainen: onnistuneita kutsuja, joiden hinta on laskettu: {priced}; onnistuneita kutsuja yhteensä: {calls}"
+
+[status_comment]
+cost_column = "Cost"
+cost_unknown = "n/a"
+cost_total = "· ≈ {cost}"
+cost_total_lower_bound = "· ≥ {cost}"

@@ -88,3 +88,9 @@ ai_calls = "Chamadas à IA"
 estimated_cost = "Custo estimado da API"
 cost_unavailable = "indisponível (não foi possível calcular o custo de nenhuma chamada)"
 cost_partial = "parcial: custo calculado para {priced} de {calls} chamadas bem-sucedidas"
+
+[status_comment]
+cost_column = "Cost"
+cost_unknown = "n/a"
+cost_total = "· ≈ {cost}"
+cost_total_lower_bound = "· ≥ {cost}"

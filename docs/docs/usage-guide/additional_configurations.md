@@ -318,6 +318,33 @@ command starts, the comment shows it as running; when it ends, the comment shows
 such as `/config` and `/help` are not tracked. Combine it with `pr_reviewer.final_update_message = false` to drop
 the separate "Persistent review updated" note. The comment needs a provider that can edit comments.
 
+### Cost estimate
+
+Set `model_prices` in the Host configuration to add an estimated USD cost to the status comment. Repository settings and comment arguments cannot set it. Each key is a model name as PR-Agent sends it (`config.model`, `fallback_models`, `model_weak`). A key without a provider prefix also matches a name with one. Each price is USD per million tokens. Each AI call is priced on its own, so an `above_tokens` tier applies to the calls whose prompt is larger than that size. Cache reads are billed at `cache_read`, and the rest of the prompt at `input`. Cache-read tokens are part of `prompt_tokens`. A command with a call whose model has no entry shows `n/a`, and the merge request total then starts with `≥`. With `model_prices` empty, the comment shows no cost. These are estimates, not invoices.
+
+Example, with Anthropic's list prices from [the pricing page](https://platform.claude.com/docs/en/about-claude/pricing):
+
+```toml
+[config.model_prices."anthropic/claude-haiku-5-5"]
+input = 0.10
+output = 0.50
+cache_read = 0.01
+above_tokens = 100000
+input_above = 0.50
+output_above = 2.50
+cache_read_above = 0.05
+
+[config.model_prices."anthropic/claude-sonnet-5-5"]
+input = 2.0
+output = 10.0
+cache_read = 0.10
+
+[config.model_prices."anthropic/claude-opus-5-5"]
+input = 4.0
+output = 20.0
+cache_read = 0.20
+```
+
 ## Talk to PR-Agent on GitLab without slash commands
 
 Two Host settings let a GitLab note reach PR-Agent without starting with `/` (both off by default). Set them

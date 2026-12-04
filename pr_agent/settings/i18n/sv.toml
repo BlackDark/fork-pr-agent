@@ -88,3 +88,9 @@ ai_calls = "AI-anrop"
 estimated_cost = "Uppskattad API-kostnad"
 cost_unavailable = "inte tillgänglig (kostnaden kunde inte beräknas för något anrop)"
 cost_partial = "delvis: kostnad beräknad för {priced} av {calls} lyckade anrop"
+
+[status_comment]
+cost_column = "Cost"
+cost_unknown = "n/a"
+cost_total = "· ≈ {cost}"
+cost_total_lower_bound = "· ≥ {cost}"

@@ -88,3 +88,9 @@ ai_calls = "AI-aanroepen"
 estimated_cost = "Geschatte API-kosten"
 cost_unavailable = "niet beschikbaar (voor geen enkele aanroep konden de kosten worden berekend)"
 cost_partial = "gedeeltelijk: kosten bekend voor {priced} van {calls} geslaagde aanroepen"
+
+[status_comment]
+cost_column = "Cost"
+cost_unknown = "n/a"
+cost_total = "· ≈ {cost}"
+cost_total_lower_bound = "· ≥ {cost}"

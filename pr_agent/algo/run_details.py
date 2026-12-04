@@ -13,6 +13,9 @@ from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Optional
 
+from pr_agent.algo.model_prices import price_call
+from pr_agent.config_loader import get_settings
+
 _run_details: ContextVar[Optional["RunDetails"]] = ContextVar(
     "pr_agent_run_details", default=None
 )
@@ -60,6 +63,10 @@ class RunDetails:
     total_cost_usd: Decimal = field(default_factory=lambda: Decimal(0))
     known_cost_call_count: int = 0
     model_costs_usd: dict[str, Decimal] = field(default_factory=dict)
+    # Estimate from the host's config.model_prices table, priced per call. Turns False as soon as one
+    # successful call has no usable price, so a total built from it is a lower bound.
+    table_cost_usd: Decimal = field(default_factory=lambda: Decimal(0))
+    table_cost_complete: bool = True
     # Monotonic reference taken when the collector is installed, i.e. at the top of the
     # command's run(). Monotonic so that wall-clock adjustments cannot yield a negative duration.
     start_time: float = field(default_factory=time.monotonic)
@@ -218,6 +225,23 @@ def _as_decimal_cost(cost_usd) -> Decimal | None:
     return cost
 
 
+def _add_table_cost(details: RunDetails, usage, model: str | None) -> None:
+    if usage is None:
+        details.table_cost_complete = False
+        return
+    price = price_call(
+        model,
+        prompt_tokens=_read_token_field(usage, "prompt_tokens"),
+        completion_tokens=_read_token_field(usage, "completion_tokens"),
+        cache_read_tokens=_read_cache_token_field(usage, "cache_read_input_tokens", "_cache_read_input_tokens"),
+        prices=get_settings().get("config.model_prices", {}) or {},
+    )
+    if price is None:
+        details.table_cost_complete = False
+    else:
+        details.table_cost_usd += price
+
+
 def record_ai_call(usage=None, model: str | None = None, cost_usd=None) -> None:
     """Count one successful AI call and accumulate usage and known cost."""
     details = get_run_details()
@@ -226,6 +250,7 @@ def record_ai_call(usage=None, model: str | None = None, cost_usd=None) -> None:
     details.num_ai_calls += 1
     if usage is not None:
         add_token_usage(usage)
+    _add_table_cost(details, usage, model)
     cost = _as_decimal_cost(cost_usd)
     if cost is not None:
         details.total_cost_usd += cost
