@@ -2656,6 +2656,9 @@ class GitLabProvider(GitProvider):
             get_logger().warning(f"Could not list pending draft notes for MR {self.id_mr}: {e}")
         return bodies
 
+    def get_published_inline_comment_urls(self) -> dict[str, str]:
+        return dict(getattr(self, "_published_inline_comment_urls", {}))
+
     def _remember_published_inline_comment_body(self, body: str) -> None:
         recent = getattr(self, "_published_inline_comment_bodies", None)
         if recent is None:
@@ -2663,6 +2666,21 @@ class GitLabProvider(GitProvider):
             self._published_inline_comment_bodies = recent
         if body and body not in recent:
             recent.append(body)
+
+    def _remember_published_live_comment_url(self, body: str, discussion) -> None:
+        """Link a live discussion's first note as `#note_<id>` on the MR, the way GitLabNote.html_url does."""
+        try:
+            note_id = discussion.attributes["notes"][0]["id"]
+        except (AttributeError, KeyError, IndexError, TypeError):
+            return
+        web_url = getattr(self.mr, "web_url", None)
+        if note_id is None or not web_url:
+            return
+        urls = getattr(self, "_published_inline_comment_urls", None)
+        if urls is None:
+            urls = {}
+            self._published_inline_comment_urls = urls
+        urls[body] = f"{web_url}#note_{note_id}"
 
     @staticmethod
     def _suggestion_write_may_have_landed(error) -> bool:
@@ -2810,8 +2828,9 @@ class GitLabProvider(GitProvider):
                                             response_code=400)
                 self._code_suggestion_draft_queued = True
             else:
-                self.mr.discussions.create({'body': body, 'position': pos_obj})
+                discussion = self.mr.discussions.create({'body': body, 'position': pos_obj})
                 self._remember_published_inline_comment_body(body)
+                self._remember_published_live_comment_url(body, discussion)
             if store is not None:
                 store.add(body_fp)
                 store.add(code_fp)

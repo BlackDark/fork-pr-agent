@@ -92,12 +92,16 @@ def _get_configured_heading(setting_name: str, default_heading: str) -> str:
     return configured_heading.strip()
 
 
+def get_review_heading() -> str:
+    """Return the configured review heading text, without markdown level or identity."""
+    default_heading = PRReviewHeader.REGULAR.value.removeprefix("## ")
+    return _get_configured_heading("pr_reviewer.review_heading", default_heading)
+
+
 def format_pr_review_header(incremental: bool = False) -> str:
     """Return the visible review heading while keeping identity out of presentation."""
-    default_heading = PRReviewHeader.REGULAR.value.removeprefix("## ")
-    heading = _get_configured_heading("pr_reviewer.review_heading", default_heading)
     incremental_prefix = "Incremental " if incremental else ""
-    return f"## {incremental_prefix}{heading} 🔍"
+    return f"## {incremental_prefix}{get_review_heading()} 🔍"
 
 
 def format_pr_code_suggestions_header(markdown_level: int = 2) -> str:

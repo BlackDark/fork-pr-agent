@@ -1009,6 +1009,20 @@ def _render_review(reviewer, remaining_files, supports_gfm_markdown=False):
         return reviewer._prepare_pr_review()
 
 
+@pytest.mark.parametrize("compact_layout, expected", [(False, "original review"), (True, "#### PR Reviewer Guide")])
+def test_prepare_pr_review_compact_layout_setting_selects_the_renderer(compact_layout, expected):
+    reviewer = _make_prediction_reviewer()
+    settings = get_settings()
+    original = settings.pr_reviewer.compact_layout
+    try:
+        settings.pr_reviewer.compact_layout = compact_layout
+        review = _render_review(reviewer, [], supports_gfm_markdown=True)
+    finally:
+        settings.pr_reviewer.compact_layout = original
+
+    assert review.startswith(expected)
+
+
 def test_prepare_pr_review_appends_complete_coverage_footer():
     reviewer = _make_prediction_reviewer()
     settings = get_settings()

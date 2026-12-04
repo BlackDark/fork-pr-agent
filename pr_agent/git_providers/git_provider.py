@@ -701,6 +701,13 @@ class GitProvider(ABC):
         else:
             self.publish_comment(body)
 
+    def get_published_inline_comment_urls(self) -> dict[str, str]:
+        """Return the URL of each inline comment this run published, keyed by the body the provider posted.
+
+        Providers that cannot learn the URL of a posted comment leave it out; callers then link to the line.
+        """
+        return {}
+
     def publish_code_suggestions(self, code_suggestions: list) -> bool:
         """Publish code suggestions through provider-specific preparation and payload hooks."""
         post_parameters_list = []

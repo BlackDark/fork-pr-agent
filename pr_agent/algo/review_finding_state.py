@@ -6,7 +6,7 @@ import copy
 import json
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -123,6 +123,8 @@ def _is_valid_state(state: Any) -> bool:
         for key in ("path", "body"):
             if not isinstance(finding.get(key), str) or not finding[key]:
                 return False
+        if "url" in finding and not isinstance(finding["url"], str):
+            return False
     return True
 
 
@@ -291,6 +293,32 @@ def reconcile_review_findings(
         resolved_ids=tuple(sorted(resolved_ids)),
         reopened_ids=tuple(sorted(reopened_ids)),
     )
+
+
+def attach_finding_urls(result: ReconciliationResult, urls: Mapping[str, str]) -> ReconciliationResult:
+    """Return the result with the inline thread URL of each current finding that has one.
+
+    Findings without a URL in `urls` keep the URL they already have, so a carried-over finding
+    still links to the thread an earlier run published.
+    """
+    if not urls:
+        return result
+    findings = []
+    for finding in result.state.get("findings", []):
+        url = urls.get(finding.get("finding_id"))
+        if url and finding.get("state") == "ACTIVE":
+            finding = {**finding, "url": url}
+        findings.append(finding)
+    return replace(result, state={**result.state, "findings": findings})
+
+
+def finding_urls(state: Mapping[str, Any] | None) -> dict[str, str]:
+    """Return the stored inline thread URL of each finding that has one, keyed by finding id."""
+    return {
+        finding["finding_id"]: finding["url"]
+        for finding in (state or {}).get("findings", [])
+        if isinstance(finding.get("url"), str) and finding["url"]
+    }
 
 
 def _previous_finding_entry(finding: Mapping[str, Any]) -> dict[str, Any]:
@@ -462,10 +490,13 @@ def append_review_state(
     review_body: str,
     state: Mapping[str, Any],
     max_chars: int | None = None,
+    *,
+    include_resolved: bool = True,
 ) -> str:
     """Append the resolved section and hidden marker within an optional limit.
 
-    The optional limit is reserved for the complete hidden marker.
+    The optional limit is reserved for the complete hidden marker. `include_resolved=False`
+    leaves out the resolved section; the marker still carries every finding.
     """
     raw_body = review_body or ""
     namespace_count = raw_body.count(_STATE_MARKER_NAMESPACE)
@@ -478,7 +509,7 @@ def append_review_state(
     else:
         body = raw_body.rstrip()
     # Resolved finding prose may quote the marker after the incoming body was cleaned.
-    resolved_section = _render_resolved_section(state).replace(
+    resolved_section = (_render_resolved_section(state) if include_resolved else "").replace(
         _STATE_MARKER_NAMESPACE, _STATE_MARKER_NAMESPACE.replace("<!--", r"<\!--", 1)
     )
     human_body = "\n\n".join(

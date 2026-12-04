@@ -25,6 +25,7 @@ from pr_agent.algo.comment_identity import (
     format_failed_commit_marker,
     format_reviewed_commit_marker,
     get_pr_review_comment_identifiers,
+    get_review_heading,
     hidden_marker_forms,
     parse_commit_review_records,
     render_hidden_marker,
@@ -72,18 +73,22 @@ from pr_agent.algo.prompt_fragments import render_diff_hunk_format
 from pr_agent.algo.repo_context import build_repo_context
 from pr_agent.algo.review_finding_state import (
     append_review_state,
+    attach_finding_urls,
+    normalize_finding,
     normalize_findings,
     parse_review_state,
     reconcile_review_findings,
     render_lifecycle_summary,
     render_previous_findings,
 )
+from pr_agent.algo.review_finding_state import finding_urls as stored_finding_urls
 from pr_agent.algo.review_json_output import (
     hosted_markdown_artifact,
     hosted_markdown_export,
     review_json_output_path,
     write_review_json_output,
 )
+from pr_agent.algo.review_markdown import convert_to_compact_review_markdown
 from pr_agent.algo.review_merge import all_key_issues, chunk_hit_findings_limit, merge_review_chunks
 from pr_agent.algo.run_details import (
     command_failed,
@@ -396,6 +401,8 @@ class PRReviewer:
         self._review_state_block_reason = None
         self._review_finding_previous_state = None
         self._review_state_preserved = False
+        self._compact_review = False
+        self._finding_thread_urls: dict[str, str] = {}
         self._pending_sink_output = None
         defer_pr_context = _as_bool_setting(get_settings().pr_reviewer.get("per_commit_review", False))
         self._deferred_previous_findings = defer_pr_context
@@ -1004,7 +1011,7 @@ class PRReviewer:
                 )
                 persistent_args = dict(
                     initial_header=f"{PRReviewHeader.REGULAR.value} 🔍",
-                    update_header=True,
+                    update_header=not self._compact_review_enabled(),
                     final_update_message=False,
                     identity_marker=PRReviewIdentity.REGULAR.value,
                     legacy_initial_header=f"{PRReviewHeader.REGULAR.value} 🔍",
@@ -1035,7 +1042,7 @@ class PRReviewer:
                 final_update_message = get_settings().pr_reviewer.final_update_message
                 persistent_args = dict(
                     initial_header=pr_review.split("\n", 1)[0],
-                    update_header=True,
+                    update_header=not self._compact_review_enabled(),
                     final_update_message=final_update_message,
                     identity_marker=PRReviewIdentity.REGULAR.value,
                     legacy_initial_header=f"{PRReviewHeader.REGULAR.value} 🔍",
@@ -1458,14 +1465,17 @@ class PRReviewer:
         footer = show_custom_comment_footer()
         if footer:
             try:
-                with_footer = append_review_state(review_body + footer, state, max_chars=max_chars)
+                with_footer = append_review_state(review_body + footer, state, max_chars=max_chars,
+                                                  include_resolved=not self._compact_review_enabled())
                 # append_review_state truncates the body to fit; keep the footer only if nothing was cut.
-                if with_footer == append_review_state(review_body + footer, state):
+                if with_footer == append_review_state(review_body + footer, state,
+                                                      include_resolved=not self._compact_review_enabled()):
                     return with_footer
             except ValueError:
                 pass
             get_logger().warning("Custom comment footer omitted so the review comment fits the comment limit")
-        return append_review_state(review_body, state, max_chars=max_chars)
+        return append_review_state(review_body, state, max_chars=max_chars,
+                                   include_resolved=not self._compact_review_enabled())
 
     def _review_comment_max_chars(self) -> int | None:
         for attribute in ("max_comment_chars", "max_comment_length"):
@@ -1580,7 +1590,8 @@ class PRReviewer:
     def _should_publish_review_no_suggestions(self, pr_review: str) -> bool:
         if get_settings().pr_reviewer.get('publish_output_no_suggestions', True):
             return True
-        if self._review_commit is not None:
+        # The compact layout has no "no major issues" text, so it reads the findings directly.
+        if self._review_commit is not None or self._compact_review_enabled():
             return self._review_has_findings
         return t("review.no_major_issues") not in pr_review
 
@@ -2127,6 +2138,9 @@ class PRReviewer:
         the feedback.
         """
         self._merge_recommendation_status = None
+        self._compact_review = False
+        self._finding_thread_urls = {}
+        self._resolved_finding_threads = 0
         data = self.prediction_data if self.prediction_data is not None else self._load_review_yaml(self.prediction)
         if isinstance(data, dict) and isinstance(data.get("review"), dict):
             if not getattr(self, "vars", {}).get("require_failure_modes", False):
@@ -2302,6 +2316,8 @@ class PRReviewer:
             self._resolve_threads_of_addressed_findings()
         if get_settings().config.publish_output and get_settings().pr_reviewer.get('inline_key_issues', True):
             data = self._publish_key_issues_as_inline_comments(data)
+        if self._review_state_result is not None:
+            self._review_state_result = attach_finding_urls(self._review_state_result, self._finding_thread_urls)
         if self._prepare_cancelled():
             return ""
         issues = data['review'].get('key_issues_to_review')
@@ -2320,11 +2336,17 @@ class PRReviewer:
                               f"{self.git_provider.incremental.first_new_commit_sha}"
             incremental_review_markdown_text = f"Starting from commit {last_commit_url}"
 
-        markdown_text = convert_to_markdown_v2(data, self.git_provider.is_supported("gfm_markdown"),
-                                            incremental_review_markdown_text,
-                                               git_provider=self.git_provider,
-                                               files=self.git_provider.get_diff_files(),
-                                               commit_review=commit_review_markdown_text)
+        self._compact_review = self._compact_layout_enabled()
+        if self._compact_review:
+            context_line = (f"🔂 Review of commit {commit_review_markdown_text}" if commit_review_markdown_text
+                            else incremental_review_markdown_text)
+            markdown_text = self._compact_review_markdown(complete_data, context_line)
+        else:
+            markdown_text = convert_to_markdown_v2(data, self.git_provider.is_supported("gfm_markdown"),
+                                                incremental_review_markdown_text,
+                                                   git_provider=self.git_provider,
+                                                   files=self.git_provider.get_diff_files(),
+                                                   commit_review=commit_review_markdown_text)
 
         # The 'since the last review' delta renders what reconciliation already proved, so
         # the first thing a reader sees after the heading is what happened to the previous
@@ -2333,7 +2355,8 @@ class PRReviewer:
         # of the sized body, and the first thing sacrificed when the persistent state does
         # not fit: advancing the state outranks showing the delta.
         lifecycle_summary = ""
-        if get_settings().pr_reviewer.get("show_previous_findings_summary", True):
+        if (get_settings().pr_reviewer.get("show_previous_findings_summary", True)
+                and not self._compact_review_enabled()):
             lifecycle_summary = render_lifecycle_summary(
                 self._review_finding_previous_state, self._review_state_result
             )
@@ -2448,6 +2471,45 @@ class PRReviewer:
             markdown_text = ""
 
         return markdown_text
+
+    def _compact_review_enabled(self) -> bool:
+        return getattr(self, "_compact_review", False)
+
+    def _compact_layout_enabled(self) -> bool:
+        return (_as_bool_setting(get_settings().pr_reviewer.get("compact_layout", True))
+                and self.git_provider.is_supported("gfm_markdown"))
+
+    def _compact_head_sha(self) -> str:
+        # The heading shows the short sha; a provider that cannot resolve it gets a heading without one.
+        try:
+            return self._review_head_sha()
+        except Exception as e:
+            get_logger().warning(f"Could not resolve the reviewed head for the review heading, error: {e}")
+            return ""
+
+    def _compact_review_markdown(self, data: dict, context_line: str | None) -> str:
+        state_result = self._review_state_result
+        state = state_result.state if state_result is not None else None
+        commit = self._review_commit
+        if commit is not None:
+            commit_sha, commit_url = commit.sha, commit.url or ""
+        else:
+            commit_sha, commit_url = self._compact_head_sha(), self._review_run_id()
+        title = get_review_heading()
+        if commit is not None or self.incremental.is_incremental:
+            title = f"Incremental {title}"
+        return convert_to_compact_review_markdown(
+            data,
+            title=title,
+            commit_sha=commit_sha,
+            commit_url=commit_url,
+            finding_urls={**stored_finding_urls(state), **self._finding_thread_urls},
+            resolved_count=len(state_result.resolved_ids) if state_result is not None else 0,
+            threads_resolved=getattr(self, "_resolved_finding_threads", 0) > 0,
+            show_reviewer_guide=_as_bool_setting(get_settings().pr_reviewer.get("show_reviewer_guide", True)),
+            context_line=context_line or "",
+            git_provider=self.git_provider,
+        )
 
     def _prepare_cancelled(self) -> bool:
         event = getattr(self, "_prepare_cancel_event", None)
@@ -2669,9 +2731,12 @@ class PRReviewer:
         if not callable(resolver) or not resolved:
             return
         try:
-            resolver(resolved)
+            resolved_threads = resolver(resolved)
         except Exception as e:
             get_logger().warning(f"Resolving threads of addressed findings failed: {type(e).__name__}")
+            return
+        if isinstance(resolved_threads, int):
+            self._resolved_finding_threads = resolved_threads
 
     def _can_verify_inline_key_issue_publication(self) -> bool:
         return can_verify_inline_comment_publication(self.git_provider)
@@ -2798,12 +2863,14 @@ class PRReviewer:
             if self._prepare_cancelled():
                 return data
             verified_locations = self._published_inline_key_issue_fingerprints(store, set(candidate_comments))
+            posted_urls = self._posted_inline_comment_urls()
             for location_fingerprint, comment in candidate_comments.items():
                 issues_for_location = candidate_issues[location_fingerprint]
                 if location_fingerprint in verified_locations:
                     store.add(candidate_fingerprints[location_fingerprint])
                     store.add(location_fingerprint)
                     published += len(issues_for_location)
+                    self._remember_finding_thread_url(issues_for_location, location_fingerprint, posted_urls)
                     continue
                 get_logger().warning("Failed to publish a review finding as an inline comment, "
                                      "keeping it in the summary",
@@ -2822,6 +2889,25 @@ class PRReviewer:
         else:
             data["review"].pop("key_issues_to_review", None)
         return data
+
+    def _posted_inline_comment_urls(self) -> dict[str, str]:
+        try:
+            return self.git_provider.get_published_inline_comment_urls()
+        except Exception as e:
+            get_logger().warning(f"Could not read the URLs of published review findings, error: {e}")
+            return {}
+
+    def _remember_finding_thread_url(self, issues: list, location_fingerprint: str,
+                                     posted_urls: dict[str, str]) -> None:
+        """Record the thread URL of a published finding by its id, found through the location marker in its body."""
+        url = next((url for body, url in posted_urls.items() if location_fingerprint in body), None)
+        if not url:
+            return
+        for issue in issues:
+            finding = Finding.from_review_issue(issue)
+            normalized = normalize_finding(finding) if finding is not None else None
+            if normalized is not None:
+                self._finding_thread_urls[normalized["finding_id"]] = url
 
     def _can_run_incremental_review(self) -> bool:
         """
