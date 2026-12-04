@@ -212,6 +212,7 @@ CLI_HOST_ONLY_KEYS_BY_SECTION = {
         "add_user_to_requests",
         "branch_issue_regex",
         "ai_timeout",
+        "concise_output",
         "enable_custom_labels",
         "fallback_models",
         "include_pr_labels",

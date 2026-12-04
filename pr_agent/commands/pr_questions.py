@@ -22,7 +22,7 @@ from pr_agent.algo.repo_context import build_repo_context
 from pr_agent.algo.review_json_output import review_json_output_path, write_review_json_output
 from pr_agent.algo.run_details import get_run_details, init_run_details, record_command_failure
 from pr_agent.algo.run_output import append_run_details, push_outputs_async
-from pr_agent.algo.setting_utils import _as_bool_setting
+from pr_agent.algo.setting_utils import _as_bool_setting, get_writing_style_context
 from pr_agent.algo.skills_loader import get_skills_context
 from pr_agent.algo.token_budget import AttemptTokenBudget, ModelContextPreparationError, prepare_model_token_limits
 from pr_agent.algo.utils import ModelType, decode_user_text_args
@@ -124,6 +124,7 @@ class PRQuestions:
             "repo_context": "",
             "related_tickets": [],
             "related_tickets_omitted": 0,
+            "writing_style": get_writing_style_context(),
         }
         self.patches_diff = None
         self.prediction = None

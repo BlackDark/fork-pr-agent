@@ -19,6 +19,7 @@ from pr_agent.algo.pr_processing import (
 from pr_agent.algo.repo_context import build_repo_context
 from pr_agent.algo.run_details import init_run_details
 from pr_agent.algo.run_output import append_run_details
+from pr_agent.algo.setting_utils import get_writing_style_context
 from pr_agent.algo.skills_loader import get_skills_context
 from pr_agent.algo.token_budget import AttemptTokenBudget, prepare_model_token_limits
 from pr_agent.algo.utils import ModelType, decode_user_text_args
@@ -67,6 +68,7 @@ class PR_LineQuestions:
                 if get_settings().skills.get("enabled", False)
                 else ""
             ),
+            "writing_style": get_writing_style_context(),
         }
         self.patches_diff = None
         self.prediction = None

@@ -82,6 +82,7 @@ def test_line_ask_does_not_load_skills_when_disabled(monkeypatch):
 def test_line_ask_prompt_renders_skills_context():
     variables = {
         "skills_context": "### Skill: security-review\nRequire an authentication check.",
+        "writing_style": "",
         "extra_instructions": "",
     }
     prompt = Environment(undefined=StrictUndefined, autoescape=True).from_string(
@@ -93,7 +94,7 @@ def test_line_ask_prompt_renders_skills_context():
 
 
 def test_line_ask_prompt_omits_skills_block_when_empty():
-    variables = {"skills_context": "", "extra_instructions": ""}
+    variables = {"skills_context": "", "extra_instructions": "", "writing_style": ""}
     prompt = Environment(undefined=StrictUndefined, autoescape=True).from_string(
         get_settings().pr_line_questions_prompt.system
     ).render(variables)
