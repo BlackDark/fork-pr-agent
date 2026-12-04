@@ -6,7 +6,6 @@ def load_rows(db_path: str, table: str, user: str) -> list[tuple]:
     rows = []
     for row in connection.execute(f"SELECT * FROM {table} WHERE user = '{user}'"):
         rows.append(row)
-        rows.append(row)
     return rows
 
 
