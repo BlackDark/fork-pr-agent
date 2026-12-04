@@ -26,6 +26,15 @@ _RANK_RECOMMENDATION = dict(enumerate(MERGE_RECOMMENDATIONS))
 
 _UNSET = object()
 
+# Stable keys for pr_reviewer.ignored_verdict_checks, mapped to the checks' display names.
+VERDICT_CHECK_KEYS = {
+    "ci": "CI on reviewed head",
+    "staleness": "Head is current with its base",
+    "human_authors": "Human authors",
+    "risk": "No sensitive paths or risky changes",
+    "changed_lines": "Changed lines within cap",
+}
+
 
 def _check(name: str, passed: bool, detail: str) -> dict:
     return {"name": name, "passed": passed, "detail": detail}
@@ -140,6 +149,20 @@ def _changed_lines_check(diff_files: list | None, cap: int | None = None) -> dic
     return _check("Changed lines within cap", False, f"{total} changed lines exceeds cap {cap}")
 
 
+def ignored_verdict_check_names() -> frozenset[str]:
+    """Display names of the deterministic checks the host chose not to gate the verdict on.
+
+    Unknown keys are dropped, so a typo cannot silently ignore a different check.
+    """
+    raw = get_settings().pr_reviewer.get("ignored_verdict_checks", [])
+    if isinstance(raw, str):
+        raw = raw.split(",")
+    if not isinstance(raw, (list, tuple, set)):
+        return frozenset()
+    return frozenset(VERDICT_CHECK_KEYS[key] for key in (str(item).strip().lower() for item in raw)
+                     if key in VERDICT_CHECK_KEYS)
+
+
 def _model_recommendation(value: Any) -> str | None:
     if not isinstance(value, str):
         return None
@@ -172,7 +195,12 @@ def compute_merge_verdict(git_provider: Any,
         _risk_check(diff_files, risk_checks),
         _changed_lines_check(diff_files, max_changed_lines),
     ]
-    failures = [check["name"] for check in checks if not check["passed"]]
+    ignored = ignored_verdict_check_names()
+    for check in checks:
+        if check["name"] in ignored and not check["passed"]:
+            check["ignored"] = True
+            check["detail"] = f"{check['detail']} (ignored)"
+    failures = [check["name"] for check in checks if not check["passed"] and not check.get("ignored")]
     base_rank = 0 if not failures else _RECOMMENDATION_RANK["needs_review"]
 
     recommendation = _model_recommendation(model_recommendation)
@@ -220,7 +248,7 @@ def render_merge_recommendation_checks(checks: Any, gfm_supported: bool) -> str:
         if not name:
             continue
         detail = str(check.get("detail") or "").strip()
-        mark = "✅" if check.get("passed") is True else "⚠️"
+        mark = "✅" if check.get("passed") is True else "➖" if check.get("ignored") is True else "⚠️"
         text = f"{html.escape(name)}: {html.escape(detail)}" if detail else html.escape(name)
         lines.append(f"{mark} {text}")
     if not lines:

@@ -216,3 +216,59 @@ def test_with_merge_verdict_drops_keys_that_normalise_to_the_recommendation():
     review = {"Merge_Recommendation": "changes_required", "merge recommendation": "changes_required"}
     updated = _with_merge_verdict(review, _verdict())
     assert list(updated) == ["merge_recommendation", "merge_recommendation_checks"]
+
+
+@pytest.fixture
+def ignored_checks():
+    saved = snapshot_settings(("pr_reviewer.ignored_verdict_checks",))
+    yield lambda value: get_settings().set("pr_reviewer.ignored_verdict_checks", value)
+    restore_settings(saved)
+
+
+def test_ignored_ci_and_staleness_no_longer_block_a_clean_verdict(ignored_checks):
+    ignored_checks(["ci", "staleness"])
+
+    result = _verdict(git_provider=_provider(ci="none", stale=None))
+
+    assert result["recommendation"] == "no_concerns_found"
+    assert result["decided_by"] == []
+    ignored = {c["name"] for c in result["checks"] if c.get("ignored")}
+    assert ignored == {"CI on reviewed head", "Head is current with its base"}
+
+
+def test_ignored_check_is_rendered_as_ignored(ignored_checks):
+    ignored_checks(["ci"])
+
+    rendered = mv.render_merge_recommendation_checks(_verdict(git_provider=_provider(ci="pending"))["checks"], True)
+
+    assert "➖ CI on reviewed head: pending (ignored)" in rendered
+
+
+def test_model_veto_still_applies_when_checks_are_ignored(ignored_checks):
+    ignored_checks(["ci", "staleness", "human_authors", "risk", "changed_lines"])
+
+    result = _verdict(git_provider=_provider(ci="none"), model_recommendation="changes_required")
+
+    assert result["recommendation"] == "changes_required"
+
+
+@pytest.mark.parametrize("value", ["ci", "CI, staleness", ["Ci"]])
+def test_ignored_checks_accept_every_setting_form(ignored_checks, value):
+    ignored_checks(value)
+
+    assert "CI on reviewed head" in mv.ignored_verdict_check_names()
+
+
+def test_unknown_ignored_check_keys_ignore_nothing(ignored_checks):
+    ignored_checks(["cii", "everything"])
+
+    result = _verdict(git_provider=_provider(ci="none"))
+
+    assert mv.ignored_verdict_check_names() == frozenset()
+    assert result["recommendation"] == "needs_review"
+
+
+def test_ignored_verdict_checks_is_host_only():
+    from pr_agent.config_security import is_repo_host_only_key
+
+    assert is_repo_host_only_key("pr_reviewer", "ignored_verdict_checks")

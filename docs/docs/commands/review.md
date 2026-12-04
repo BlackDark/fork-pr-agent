@@ -745,6 +745,18 @@ The model can only make the verdict more cautious: it can lower a clean verdict,
 `no_concerns_found` requires all deterministic checks to pass and no model veto. If any deterministic check cannot be
 evaluated, the verdict fails closed. The review includes each check and its result.
 
+A host can take individual deterministic checks out of the gate with `pr_reviewer.ignored_verdict_checks`. The
+check still runs and is shown, marked as ignored, but its result no longer blocks `no_concerns_found` or the
+approval that follows from it. For example, to approve on the review alone and leave CI to the merge rules:
+
+```toml
+[pr_reviewer]
+ignored_verdict_checks = ["ci", "staleness"]
+```
+
+The keys are `ci`, `staleness`, `human_authors`, `risk` and `changed_lines`; unknown keys are ignored. The model's
+own recommendation and risk level always apply. The setting is host-only.
+
 **Configuration and status publishing**
 
 - `pr_reviewer.sensitive_paths`: glob patterns for files treated as sensitive by deterministic risk checks.
