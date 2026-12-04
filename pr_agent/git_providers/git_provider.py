@@ -1171,6 +1171,10 @@ class GitProvider(ABC):
     def resolve_outdated_inline_threads(self):  # noqa: B027 - intentional no-op
         pass
 
+    def resolve_threads_of_resolved_findings(self, resolved: list[dict]) -> int:
+        """Resolve inline threads of findings the review state marked as addressed; 0 when unsupported."""
+        return 0
+
     def supports_comment_editing(self) -> bool:
         """Whether this provider can actually edit an existing comment.
 

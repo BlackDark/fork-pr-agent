@@ -2214,6 +2214,56 @@ class GitLabProvider(GitProvider):
         except (GitlabError, RequestException) as e:
             get_logger().warning(f"Failed to reopen resolved review thread: {e}")
 
+    def resolve_threads_of_resolved_findings(self, resolved: list[dict]) -> int:
+        """Resolve PR-Agent's open inline threads for findings the review marked as addressed.
+
+        ``resolved`` holds the previous state's findings (``path``, ``line_start``, ``line_end``).
+        A thread matches by its opening note: PR-Agent's own, on the same file, anchored within
+        the finding's lines, and not resolved yet. A range is anchored on its last line or the
+        line after it, so the range is widened by one. Human replies do not block it, since the
+        review itself decided the finding is gone. Opt-in with gitlab.auto_resolve_fixed_inline_threads.
+        """
+        if not resolved or not _as_bool_setting(get_settings().get("GITLAB.AUTO_RESOLVE_FIXED_INLINE_THREADS", False)):
+            return 0
+        own_user_id = self._get_own_user_id()
+        if own_user_id is None:
+            return 0
+        wanted = set()
+        for finding in resolved:
+            if (not isinstance(finding, dict) or not finding.get("path")
+                    or not isinstance(finding.get("line_start"), int)):
+                continue
+            start = finding["line_start"]
+            end = finding.get("line_end") if isinstance(finding.get("line_end"), int) else start
+            wanted.update((finding["path"], line) for line in range(start, max(start, end) + 2))
+        if not wanted:
+            return 0
+        try:
+            discussions = self.mr.discussions.list(get_all=True, per_page=100)
+        except (GitlabError, RequestException) as e:
+            get_logger().warning(f"Failed to list discussions of merge request {self.id_mr}: {e}")
+            return 0
+        count = 0
+        for discussion in discussions:
+            notes = discussion.attributes.get('notes') or []
+            opener = notes[0] if notes and isinstance(notes[0], dict) else None
+            if opener is None or opener.get('resolved') or opener.get('resolvable') is False:
+                continue
+            author = opener.get('author') if isinstance(opener.get('author'), dict) else {}
+            position = opener.get('position') if isinstance(opener.get('position'), dict) else {}
+            if (author.get('id') != own_user_id or not is_agent_inline_comment(opener.get('body'))
+                    or (position.get('new_path'), position.get('new_line')) not in wanted):
+                continue
+            try:
+                discussion.resolved = True
+                discussion.save()
+                count += 1
+            except (GitlabError, RequestException) as e:
+                get_logger().warning(f"Failed to resolve the thread of an addressed finding: {e}")
+        if count:
+            get_logger().info(f"Resolved {count} thread(s) of addressed findings on merge request {self.id_mr}")
+        return count
+
     def resolve_comment_thread(self, comment_id) -> bool:
         # Resolves by note id. /ask_line addresses threads by discussion id instead, so
         # supports_thread_resolution() stays False and that path keeps skipping GitLab.
@@ -2283,11 +2333,14 @@ class GitLabProvider(GitProvider):
                 f"(bot user: {own_user_id}, current head sha: {current_head_sha})"
             )
             return
+        if getattr(self, '_outdated_threads_swept_head', None) == current_head_sha:
+            return  # The review and the inline publisher both sweep; one scan per head is enough.
         try:
             discussions = self.mr.discussions.list(get_all=True, per_page=100)
         except (GitlabError, RequestException) as e:
             get_logger().warning(f"Failed to list discussions of merge request {self.id_mr}: {e}")
             return
+        self._outdated_threads_swept_head = current_head_sha
         resolved = 0
         released_fps = set()
         for discussion in discussions:

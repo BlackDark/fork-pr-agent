@@ -2259,6 +2259,9 @@ class PRReviewer:
         complete_data = data
         if self._prepare_cancelled():
             return ""
+        if get_settings().config.publish_output:
+            self._sweep_own_inline_threads()
+            self._resolve_threads_of_addressed_findings()
         if get_settings().config.publish_output and get_settings().pr_reviewer.get('inline_key_issues', True):
             data = self._publish_key_issues_as_inline_comments(data)
         if self._prepare_cancelled():
@@ -2594,6 +2597,43 @@ class PRReviewer:
             fallback_to_pr_comment=False,
             original_suggestion=original_suggestion,
         )
+
+    def _sweep_own_inline_threads(self) -> None:
+        """Resolve PR-Agent's outdated and fixed inline threads on every review.
+
+        The provider also sweeps before publishing new inline findings, but a review that has
+        nothing new to post never publishes, so fixed threads stayed open after the fix landed.
+        Both sweeps are opt-in provider settings and run at most once per revision.
+        """
+        for sweep in ("resolve_outdated_inline_threads", "reconcile_code_suggestion_threads"):
+            method = getattr(self.git_provider, sweep, None)
+            if not callable(method):
+                continue
+            try:
+                method()
+            except Exception as e:
+                get_logger().warning(f"Inline thread cleanup failed ({sweep}): {type(e).__name__}")
+
+    def _resolve_threads_of_addressed_findings(self) -> None:
+        """Close the inline threads of findings this run's state reconciliation resolved.
+
+        The line-based sweep misses findings anchored on a line the fix left alone, and threads a
+        person replied to. The review state already knows which findings are gone.
+        """
+        result = getattr(self, "_review_state_result", None)
+        previous = getattr(self, "_review_finding_previous_state", None)
+        if result is None or not result.resolved_ids or not isinstance(previous, dict):
+            return
+        resolved_ids = set(result.resolved_ids)
+        resolved = [f for f in previous.get("findings") or []
+                    if isinstance(f, dict) and f.get("finding_id") in resolved_ids]
+        resolver = getattr(self.git_provider, "resolve_threads_of_resolved_findings", None)
+        if not callable(resolver) or not resolved:
+            return
+        try:
+            resolver(resolved)
+        except Exception as e:
+            get_logger().warning(f"Resolving threads of addressed findings failed: {type(e).__name__}")
 
     def _can_verify_inline_key_issue_publication(self) -> bool:
         return can_verify_inline_comment_publication(self.git_provider)
