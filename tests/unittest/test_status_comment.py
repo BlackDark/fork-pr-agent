@@ -1,0 +1,185 @@
+"""One editable status comment per pull request, with MR-wide token totals."""
+
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+from pr_agent.algo import status_comment as sc
+from pr_agent.algo.comment_identity import comment_carries_other_identity
+from pr_agent.config_loader import get_settings
+
+
+class _Provider:
+    """In-memory provider: notes are dicts, the bot's notes carry author id 50."""
+
+    def __init__(self, notes=()):
+        self.notes = [dict(note) for note in notes]
+        self.created = 0
+        self.edited = 0
+
+    def supports_comment_editing(self):
+        return True
+
+    def get_issue_comments_newest_first(self):
+        return list(reversed(self.notes))
+
+    @staticmethod
+    def _get_comment_body(comment):
+        return comment["body"]
+
+    def is_comment_authored_by_pr_agent(self, comment):
+        return comment["author"] == 50
+
+    def publish_comment(self, body):
+        self.created += 1
+        self.notes.append({"body": body, "author": 50})
+
+    def edit_comment(self, comment, body):
+        self.edited += 1
+        comment["body"] = body
+
+
+def _status_bodies(provider):
+    return [n["body"] for n in provider.notes if sc.STATUS_IDENTITY in n["body"]]
+
+
+def test_first_command_creates_one_status_comment_and_later_ones_edit_it():
+    provider = _Provider()
+
+    sc.update(provider, lambda s: sc.mark_running(s, "review"))
+    sc.update(provider, lambda s: sc.record_result(s, "review", True, 3800, 1100, 1, "anthropic/claude-sonnet-5-5"))
+    sc.update(provider, lambda s: sc.mark_running(s, "ask"))
+    sc.update(provider, lambda s: sc.record_result(s, "ask", True, 1500, 600, 1, "anthropic/claude-haiku-5-5"))
+
+    assert provider.created == 1
+    assert provider.edited == 3
+    [body] = _status_bodies(provider)
+    assert "5,300 in / 1,700 out (7,000 total) in 2 AI call(s)" in body
+    assert "✅ Last: `/ask`" in body
+
+
+def test_running_command_is_shown_until_its_result_arrives():
+    provider = _Provider()
+
+    sc.update(provider, lambda s: sc.mark_running(s, "describe"))
+
+    [body] = _status_bodies(provider)
+    assert "⏳ Running `/describe`" in body
+
+
+def test_failed_command_is_marked_and_still_counted():
+    provider = _Provider()
+
+    sc.update(provider, lambda s: sc.record_result(s, "review", False, 100, 0, 1, ""))
+
+    [body] = _status_bodies(provider)
+    assert "❌ Last: `/review`" in body
+    assert sc.parse_state(body)["totals"] == {"input": 100, "output": 0, "calls": 1}
+
+
+def test_a_status_marker_from_another_user_is_not_reused():
+    forged = sc.render(sc.record_result(sc.parse_state(""), "review", True, 10**9, 0, 1, ""))
+    provider = _Provider([{"body": forged, "author": 7}])
+
+    sc.update(provider, lambda s: sc.record_result(s, "ask", True, 10, 5, 1, ""))
+
+    assert provider.created == 1
+    own = [n for n in provider.notes if n["author"] == 50]
+    assert sc.parse_state(own[0]["body"])["totals"]["input"] == 10
+
+
+@pytest.mark.parametrize("body", ["", "no marker", "<!-- pr-agent-status-state:!!!-->", None])
+def test_broken_or_missing_state_starts_fresh(body):
+    assert sc.parse_state(body)["totals"] == {"input": 0, "output": 0, "calls": 0}
+
+
+def test_state_marker_hides_values_that_could_close_the_html_comment():
+    state = sc.record_result(sc.parse_state(""), "ask", True, 1, 1, 1, "model --> injected")
+    body = sc.render(state)
+
+    marker = body[body.rfind("<!-- pr-agent-status-state:"):]
+    assert marker.count("-->") == 1
+    assert sc.parse_state(body)["commands"][-1]["model"] == "model --> injected"
+
+
+def test_history_keeps_the_last_twenty_commands():
+    state = sc.parse_state("")
+    for _ in range(25):
+        state = sc.record_result(state, "ask", True, 1, 1, 1, "")
+
+    assert len(state["commands"]) == 20
+    assert state["totals"]["calls"] == 25
+
+
+def test_provider_errors_never_reach_the_command():
+    provider = MagicMock()
+    provider.supports_comment_editing.return_value = True
+    provider.get_issue_comments_newest_first.side_effect = RuntimeError("notes unavailable")
+
+    sc.update(provider, lambda s: sc.mark_running(s, "review"))
+
+
+def test_providers_without_editing_get_no_status_comment():
+    provider = MagicMock()
+    provider.supports_comment_editing.return_value = False
+
+    sc.update(provider, lambda s: sc.mark_running(s, "review"))
+
+    provider.publish_comment.assert_not_called()
+
+
+def test_status_comment_is_not_mistaken_for_another_persistent_comment():
+    body = sc.render(sc.parse_state(""))
+
+    assert comment_carries_other_identity(body, "<!-- pr-agent:review:full -->")
+
+
+@pytest.mark.parametrize("enabled, publish, expected", [
+    (True, True, True), ("true", True, True), (True, False, False), (False, True, False),
+])
+def test_status_comment_setting(monkeypatch, enabled, publish, expected):
+    monkeypatch.setitem(get_settings().config, "status_comment", enabled)
+    monkeypatch.setitem(get_settings().config, "publish_output", publish)
+
+    assert sc.status_comment_enabled() is expected
+
+
+@pytest.mark.asyncio
+async def test_agent_tracks_a_command_in_the_status_comment(monkeypatch):
+    import pr_agent.agent.pr_agent as agent_module
+
+    provider = _Provider()
+    monkeypatch.setitem(get_settings().config, "status_comment", True)
+    monkeypatch.setitem(get_settings().config, "publish_output", True)
+    monkeypatch.setattr(agent_module, "get_git_provider_with_context", lambda _url: provider)
+    monkeypatch.setattr(agent_module, "apply_repo_settings", lambda _url: None)
+
+    seen_running = []
+
+    class _Command:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        async def run(self):
+            seen_running.append("⏳ Running `/describe`" in _status_bodies(provider)[0])
+            from pr_agent.algo.run_details import add_token_usage
+            add_token_usage({"prompt_tokens": 1200, "completion_tokens": 300})
+            return True
+
+    monkeypatch.setitem(agent_module.command2class, "describe", _Command)
+
+    result = await agent_module.PRAgent(ai_handler=SimpleNamespace).handle_request("https://x/-/merge_requests/1",
+                                                                                  "/describe")
+
+    assert result is True
+    assert seen_running == [True]
+    [body] = _status_bodies(provider)
+    assert "✅ Last: `/describe`" in body
+    assert "1,200 in / 300 out" in body
+
+
+def test_a_comment_argument_cannot_toggle_the_status_comment():
+    from pr_agent.algo.cli_args import CliArgs
+
+    assert CliArgs.validate_user_args(["--config.status_comment"])[0] is False

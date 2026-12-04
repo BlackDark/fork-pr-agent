@@ -13,6 +13,7 @@ from starlette_context import context
 
 from pr_agent.agent.command_registry import COMMAND_SPECS
 from pr_agent.agent.request_policy import RequestOutcome, enforce_request_policy
+from pr_agent.algo import status_comment
 from pr_agent.algo.ai_handlers.base_ai_handler import BaseAiHandler
 from pr_agent.algo.ai_handlers.litellm_ai_handler import LiteLLMAIHandler
 from pr_agent.algo.cli_args import CliArgs
@@ -215,6 +216,24 @@ def prepare_command(command: str) -> list[str]:
     return [action] + kept
 
 
+# Commands that call the model; /config, /help and similar stay out of the status comment.
+_STATUS_TRACKED_COMMANDS = frozenset({
+    "review", "review_pr", "improve", "improve_code", "describe", "describe_pr", "ask", "ask_question", "ask_line",
+    "update_changelog", "add_docs", "generate_labels",
+})
+
+
+def _record_status_result(git_provider, action: str) -> None:
+    details = get_run_details()
+    status_comment.update(git_provider, lambda state: status_comment.record_result(
+        state, action, ok=not command_failed(),
+        input_tokens=getattr(details, "prompt_tokens", 0),
+        output_tokens=getattr(details, "completion_tokens", 0),
+        calls=getattr(details, "num_ai_calls", 0),
+        model=getattr(details, "model_used", None),
+    ))
+
+
 def _record_token_metrics(action: str, git_provider: str) -> None:
     """Export the run's token usage through the OTel counters, if any was collected.
 
@@ -346,6 +365,17 @@ async def _serialize_command_initialization(pr_url):
 class PRAgent:
     def __init__(self, ai_handler: partial[BaseAiHandler,] = LiteLLMAIHandler):
         self.ai_handler = ai_handler  # handler factory passed to each command when it is instantiated
+
+    @staticmethod
+    def _status_comment_provider(action: str, pr_url: str):
+        """The git provider whose status comment tracks ``action``, or None when it is not tracked."""
+        if action not in _STATUS_TRACKED_COMMANDS or not status_comment.status_comment_enabled():
+            return None
+        try:
+            return get_git_provider_with_context(pr_url)
+        except Exception as e:
+            get_logger().warning(f"No git provider for the status comment: {type(e).__name__}")
+            return None
 
     async def _create_command(self, command_class, pr_url, **kwargs):
         """Offload eligible command setup while preserving its cancellation boundary."""
@@ -515,12 +545,18 @@ class PRAgent:
                 settings.set("CONFIG.RESPONSE_LANGUAGE", previous_response_language)
             raise
 
+        status_provider = None
         try:
             with response_language_instructions(), get_logger().contextualize(command=action, pr_url=pr_url):
                 get_logger().info("PR-Agent request handler started", analytics=True)
                 if notify:
                     notify()
 
+                status_provider = self._status_comment_provider(action, pr_url)
+                if status_provider is not None:
+                    await asyncio.to_thread(
+                        status_comment.update, status_provider,
+                        lambda state: status_comment.mark_running(state, action))
                 command_kwargs = {}
                 if action in _IMPROVE_ALIASES:
                     get_logger().warning(f"/{action} now runs /review")
@@ -542,6 +578,8 @@ class PRAgent:
             if language_overridden:
                 settings.set("CONFIG.RESPONSE_LANGUAGE", previous_response_language)
             _record_token_metrics(action, _git_provider)
+            if status_provider is not None:
+                await asyncio.to_thread(_record_status_result, status_provider, action)
             if propagate_command_errors is not None:
                 settings.set("CONFIG.PROPAGATE_COMMAND_ERRORS", previous_propagation)
 

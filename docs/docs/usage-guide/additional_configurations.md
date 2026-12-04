@@ -305,6 +305,19 @@ reply endpoint.
 
 With `persistent_comment=true` (the default for both commands), a rerun updates the earlier result where it was first posted, which may be a different discussion; `/review` also posts a short link to it in the new command's discussion.
 
+## One status comment per pull request
+
+```toml
+[config]
+status_comment = true
+```
+
+PR-Agent keeps a single status comment on the pull request and edits it instead of posting new notes. When a
+command starts, the comment shows it as running; when it ends, the comment shows the result, a history of the last
+20 commands, and the input and output tokens summed over every command on the pull request. Configuration commands
+such as `/config` and `/help` are not tracked. Combine it with `pr_reviewer.final_update_message = false` to drop
+the separate "Persistent review updated" note. The comment needs a provider that can edit comments.
+
 ## Talk to PR-Agent on GitLab without slash commands
 
 Two Host settings let a GitLab note reach PR-Agent without starting with `/` (both off by default). Set them

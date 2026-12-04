@@ -52,6 +52,10 @@ class PRApprovalIdentity(StrEnum):
     AUTO = "<!-- pr-agent:review:auto-approval -->"
 
 
+class PRStatusIdentity(StrEnum):
+    STATUS = "<!-- pr-agent:status -->"
+
+
 _ALL_COMMENT_IDENTITIES = (
     PRReviewIdentity.REGULAR.value,
     PRReviewIdentity.INCREMENTAL.value,
@@ -64,6 +68,7 @@ _ALL_COMMENT_IDENTITIES = (
     PRCommandNoticeIdentity.REVIEW_FAILURE.value,
     PRDescriptionIdentity.PERSISTENT.value,
     PRApprovalIdentity.AUTO.value,
+    PRStatusIdentity.STATUS.value,
 )
 _REVIEW_IDENTITY_HEADER_LINES = 5
 _REVIEWED_COMMIT_MARKER_RE = re.compile(r"<!-- pr-agent:reviewed-commit ([0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) -->")
