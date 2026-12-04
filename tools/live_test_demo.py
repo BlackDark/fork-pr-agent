@@ -4,7 +4,7 @@ import sqlite3
 def load_rows(db_path: str, table: str, user: str) -> list[tuple]:
     connection = sqlite3.connect(db_path)
     rows = []
-    for row in connection.execute(f"SELECT * FROM {table} WHERE user = '{user}'"):
+    for row in connection.execute(f"SELECT * FROM {table} WHERE user = ?", (user,)):
         rows.append(row)
     return rows
 
