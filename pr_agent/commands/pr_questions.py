@@ -488,6 +488,9 @@ class PRQuestions:
         return NO_ANALYZABLE_FILE_NOTE if file_name else NO_ANALYZABLE_FILES_NOTE
 
     def _format_answer(self, answer: str) -> str:
+        if context.exists() and context.get("thread_reply_question"):
+            # A reply in a conversation reads as a reply: no heading, no echoed question.
+            return f"{answer}\n\n"
         answer_header = format_pr_questions_header(
             escape_markdown=self.git_provider.is_supported("markdown_backslash_escapes")
         )

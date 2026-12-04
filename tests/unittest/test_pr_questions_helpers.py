@@ -633,6 +633,26 @@ class TestGitlabRoutedReplyAnswersInThread:
         provider.get_review_thread_comments.assert_called_once_with("disc-1")
 
 
+class TestThreadReplyAnswerFormat:
+    def test_routed_thread_reply_is_posted_as_a_plain_answer(self):
+        pr = _make_pr_questions(question_str="is this fixed?", git_provider=MagicMock(spec=GitLabProvider))
+        with request_cycle_context({"thread_reply_question": True}):
+            formatted = pr._format_answer("Yes, the query is parameterized now.")
+
+        assert formatted == "Yes, the query is parameterized now.\n\n"
+
+    def test_typed_ask_keeps_the_heading_and_question(self):
+        provider = MagicMock(spec=GitLabProvider)
+        provider.is_supported.return_value = True
+        pr = _make_pr_questions(question_str="is this fixed?", git_provider=provider)
+        with request_cycle_context({}):
+            formatted = pr._format_answer("Yes.")
+
+        assert formatted.startswith(format_pr_questions_header(escape_markdown=True))
+        assert "is this fixed?" in formatted
+        assert "### **Answer:**\nYes." in formatted
+
+
 class TestLoadPrConversationHistory:
     def test_formats_prior_comments_and_skips_current_question(self):
         settings = get_settings()
