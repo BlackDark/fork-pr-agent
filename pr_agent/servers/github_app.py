@@ -38,14 +38,18 @@ from pr_agent.servers.utils import (
     DefaultDictWithTimeout,
     auto_feedback_disabled,
     dedupe_review_commands,
+    exceeded_auto_command_limits,
     get_include_pr_labels,
     get_pr_commands,
     host_settings_unavailable,
     is_ask_command_comment,
     load_host_settings_for_webhook,
+    publish_ignored_author_notice,
+    publish_size_notice,
     push_trigger_slot,
     shared_should_process_pr_logic,
     verify_signature,
+    webhook_pr_author,
 )
 from pr_agent.telemetry.prometheus import attach_metrics_endpoint, prometheus_metrics_enabled
 
@@ -449,6 +453,9 @@ def should_process_pr_logic(body) -> bool:
     return shared_should_process_pr_logic(body, provider="github")
 
 
+AUTOMATIC_PR_ACTIONS = ("opened", "reopened", "ready_for_review", "synchronize")
+
+
 async def _dispatch_request(body: dict[str, Any], event: str, action: str):
     """Return False when a command fails, preserving ignored events as completed work."""
     agent = PRAgent()
@@ -480,6 +487,10 @@ async def _dispatch_request(body: dict[str, Any], event: str, action: str):
         )
         if not prefilter_allowed:
             get_logger().debug("Request ignored: PR logic filtering")
+            pull_request = body.get("pull_request") or {}
+            if event == 'pull_request' and action in AUTOMATIC_PR_ACTIONS and not pull_request.get("draft"):
+                await asyncio.to_thread(publish_ignored_author_notice, pull_request.get("url"),
+                                        webhook_pr_author(body, "github"))
             return {}
         if action != 'closed' and host_settings_unavailable():
             # Fail closed: without the host layer its exclusions would not apply.
@@ -632,6 +643,7 @@ async def _perform_auto_commands_github(commands_conf: str, agent: PRAgent, body
         get_logger().info(f"Auto feedback is disabled, skipping auto commands for PR {api_url=}")
         return
     if not should_process_pr_logic(body): # Here we already updated the configuration with the repo settings
+        await asyncio.to_thread(publish_ignored_author_notice, api_url, webhook_pr_author(body, "github"))
         return {}
     commands = (
         get_pr_commands("github_app")
@@ -640,6 +652,11 @@ async def _perform_auto_commands_github(commands_conf: str, agent: PRAgent, body
     )
     if not commands:
         get_logger().info(f"No {commands_conf} configured, skipping auto commands")
+        return
+    exceeded = await asyncio.to_thread(exceeded_auto_command_limits, api_url)
+    if exceeded:
+        get_logger().info(f"Skipping auto commands for a large PR: {api_url=}, {exceeded=}")
+        await asyncio.to_thread(publish_size_notice, api_url, exceeded)
         return
     get_settings().set("config.is_auto_command", True)
     provider = _check_run_provider(api_url)

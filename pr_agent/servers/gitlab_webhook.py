@@ -33,6 +33,7 @@ from pr_agent.servers.request_body_limit import create_server_app
 from pr_agent.servers.utils import (
     auto_feedback_disabled,
     dedupe_review_commands,
+    exceeded_auto_command_limits,
     get_include_pr_labels,
     get_pr_commands,
     host_settings_unavailable,
@@ -41,8 +42,11 @@ from pr_agent.servers.utils import (
     load_host_settings_for_webhook,
     payload_log_summary,
     pin_host_settings_source_for_webhook,
+    publish_ignored_author_notice,
+    publish_size_notice,
     push_trigger_slot,
     shared_should_process_pr_logic,
+    webhook_pr_author,
 )
 from pr_agent.telemetry.prometheus import attach_metrics_endpoint, prometheus_metrics_enabled
 
@@ -106,12 +110,18 @@ async def _perform_commands_gitlab(commands_conf: str, agent: PRAgent, api_url: 
         get_logger().info(f"Auto feedback is disabled, skipping auto commands for PR {api_url=}", **log_context)
         return
     if not await asyncio.to_thread(should_process_pr_logic, data): # Here we already updated the configurations
+        await asyncio.to_thread(publish_ignored_author_notice, api_url, webhook_pr_author(data, "gitlab"))
         return
     commands = (
         get_pr_commands("gitlab")
         if commands_conf == "pr_commands"
         else dedupe_review_commands(normalize_setting_list(get_settings().get(f"gitlab.{commands_conf}", {})))
     )
+    exceeded = await asyncio.to_thread(exceeded_auto_command_limits, api_url)
+    if exceeded:
+        get_logger().info(f"Skipping auto commands for a large MR: {api_url=}, {exceeded=}")
+        await asyncio.to_thread(publish_size_notice, api_url, exceeded)
+        return
     get_settings().set("config.is_auto_command", True)
     for command in commands:
         try:
@@ -588,6 +598,8 @@ async def process_gitlab_event(data: dict, log_context: dict):
                   if get_include_pr_labels() else should_process_pr_logic(data))
         )
         if not prefilter_allowed:
+            prefilter_sender = sender if author_override is None else author_override
+            await asyncio.to_thread(publish_ignored_author_notice, attributes.get("url"), prefilter_sender)
             return
         object_attributes = data.get('object_attributes', {})
         if object_attributes.get('action') in ['open', 'reopen']:

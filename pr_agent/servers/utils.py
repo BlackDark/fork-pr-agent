@@ -13,7 +13,9 @@ from typing import Any
 from fastapi import HTTPException
 from starlette_context import context
 
+from pr_agent.algo.auto_command_limits import exceeded_limits, render_author_notice, render_size_notice
 from pr_agent.algo.command_words import split_command_words
+from pr_agent.algo.comment_identity import PRCommandNoticeIdentity
 from pr_agent.algo.setting_utils import _as_bool_setting, normalize_setting_list
 from pr_agent.algo.user_regex import UserRegexBudget, compile_user_regex
 from pr_agent.config_loader import get_settings
@@ -644,6 +646,68 @@ def should_process_pr_logic(
             return False
         return True
     return True
+
+
+def webhook_pr_author(data: dict, provider: str) -> str:
+    """Return the PR author login that should_process_pr_logic checks, or "" when the payload has none."""
+    extracted = _extract_pr_metadata(data, provider=provider)
+    return extracted[1] if extracted else ""
+
+
+def ignored_author(sender: str) -> bool:
+    """Whether config.ignore_pr_authors matches the PR author."""
+    patterns = _ignore_patterns(get_settings().get("CONFIG.IGNORE_PR_AUTHORS", []))
+    if not sender or not patterns:
+        return False
+    return _matches_any(patterns, sender, UserRegexBudget(), "config.ignore_pr_authors")
+
+
+def _int_setting(name: str, default: int) -> int:
+    try:
+        return int(get_settings().get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+def exceeded_auto_command_limits(api_url: str) -> dict | None:
+    """Return the size limits the PR exceeds, or None when it is within them or cannot be measured."""
+    max_files = _int_setting("CONFIG.AUTO_COMMANDS_MAX_FILES", 100)
+    max_lines = _int_setting("CONFIG.AUTO_COMMANDS_MAX_CHANGED_LINES", 3000)
+    if max_files <= 0 and max_lines <= 0:
+        return None
+    # Imported here because pr_agent.git_providers imports this module.
+    from pr_agent.git_providers import get_git_provider_with_context
+    try:
+        diff_files = get_git_provider_with_context(pr_url=api_url).get_diff_files()
+    except Exception as e:
+        get_logger().warning(f"Cannot measure the PR size, automatic commands run: {api_url=}, error: {e}")
+        return None
+    return exceeded_limits(diff_files, max_files, max_lines)
+
+
+def publish_auto_skip_notice(api_url: str, body: str) -> None:
+    """Post or update the one notice that explains skipped automatic commands. Never raises."""
+    if not _as_bool_setting(get_settings().get("CONFIG.AUTO_COMMANDS_SKIP_NOTICE", True), default=True):
+        return
+    identity = PRCommandNoticeIdentity.AUTO_SKIP.value
+    try:
+        # Uncached: the notice is written from the webhook prefilter, and must not pin a provider in the request.
+        from pr_agent.git_providers import get_git_provider
+        get_git_provider()(api_url).publish_persistent_comment_full(
+            body, initial_header=identity, update_header=False, final_update_message=False,
+            identity_marker=identity,
+        )
+    except Exception as e:
+        get_logger().warning(f"Failed to publish the auto-skip notice: {api_url=}, error: {e}")
+
+
+def publish_size_notice(api_url: str, exceeded: dict) -> None:
+    publish_auto_skip_notice(api_url, render_size_notice(exceeded))
+
+
+def publish_ignored_author_notice(api_url: str | None, sender: str) -> None:
+    if api_url and ignored_author(sender):
+        publish_auto_skip_notice(api_url, render_author_notice(sender))
 
 
 # Re-export should_process_pr_logic for direct server imports
