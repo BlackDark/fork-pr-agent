@@ -230,6 +230,7 @@ CLI_HOST_ONLY_KEYS_BY_SECTION = {
         "repo_context_expand_imports",
         "skip_unchanged_diff",
         "status_comment",
+        "status_comment_mode",
         "system_instructions",
     }),
     "github_action_config": frozenset({"fail_on_command_errors"}),

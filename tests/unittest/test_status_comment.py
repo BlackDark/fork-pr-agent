@@ -7,8 +7,15 @@ from unittest.mock import MagicMock
 import pytest
 
 from pr_agent.algo import status_comment as sc
-from pr_agent.algo.comment_identity import comment_carries_other_identity
+from pr_agent.algo.comment_identity import PRReviewIdentity, comment_carries_other_identity
+from pr_agent.algo.review_finding_state import serialize_review_state
+from pr_agent.algo.status_render import encode_state, format_cost
 from pr_agent.config_loader import get_settings
+
+
+@pytest.fixture(autouse=True)
+def separate_status_comment(monkeypatch):
+    monkeypatch.setitem(get_settings().config, "status_comment_mode", "separate")
 
 
 class _Provider:
@@ -234,7 +241,7 @@ def test_state_written_before_costs_existed_still_renders_with_prices(monkeypatc
     legacy = {"version": 1, "running": None, "commands": [
         {"command": "review", "ok": True, "at": "2026-01-01 00:00 UTC", "input": 100, "output": 10, "model": "m"},
     ], "totals": {"input": 100, "output": 10, "calls": 1}}
-    state = sc.parse_state(sc._encode_state(legacy))
+    state = sc.parse_state(encode_state(legacy))
 
     body = sc.render(sc.record_result(state, "ask", True, 1, 1, 1, "m", cost_usd=Decimal("0.5")))
 
@@ -248,7 +255,7 @@ def test_state_written_before_costs_existed_still_renders_with_prices(monkeypatc
     (Decimal("1E+1"), "$10.00"),
 ])
 def test_cost_formatting_keeps_one_significant_digit(cost, text):
-    assert sc._format_cost(cost) == text
+    assert format_cost(cost) == text
 
 
 def test_partly_priced_command_shows_n_a_but_adds_its_priced_part_to_the_lower_bound(monkeypatch):
@@ -297,4 +304,202 @@ def test_state_with_a_negative_total_cost_is_rejected():
     state = sc.record_result(sc.parse_state(""), "review", True, 100, 10, 1, "m", cost_usd=Decimal(1))
     state["totals"]["cost"] = "-10"
 
-    assert sc.parse_state(sc._encode_state(state)) == sc.parse_state("")
+    assert sc.parse_state(encode_state(state)) == sc.parse_state("")
+
+
+class _ReviewProvider(_Provider):
+    def is_supported(self, capability):
+        return capability in ("gfm_markdown", "get_issue_comments")
+
+    def supports_review_finding_state(self):
+        return True
+
+
+@pytest.fixture
+def review_mode(monkeypatch):
+    monkeypatch.setitem(get_settings().config, "status_comment_mode", "review")
+    monkeypatch.setitem(get_settings().config, "publish_output", True)
+    monkeypatch.setitem(get_settings().config, "status_comment", True)
+    monkeypatch.setitem(get_settings().pr_reviewer, "compact_layout", True)
+    monkeypatch.setitem(get_settings().pr_reviewer, "persistent_comment", True)
+
+
+REVIEW_STATE = serialize_review_state({"schema_version": 1, "findings": [], "last_run": {}})
+
+
+def _review_body(findings="Looks fine."):
+    return (f"#### PR Reviewer Guide · [`abc1234`](https://x/commit/abc)\n\n{PRReviewIdentity.REGULAR.value}\n\n"
+            f"> [!TIP]\n> **No concerns found**\n\n{findings}\n\n{REVIEW_STATE}\n")
+
+
+def _review_bodies(provider):
+    return [n["body"] for n in provider.notes if PRReviewIdentity.REGULAR.value in n["body"]]
+
+
+def test_apply_puts_the_alert_below_the_identity_and_the_history_before_the_state_markers(review_mode):
+    state = sc.record_result(sc.parse_state(""), "review", True, 4410, 1102, 1, "claude-sonnet-5-5")
+    state = sc.mark_running(state, "describe")
+
+    body = sc.apply_to_review_body(_review_body(), state, show_cost=False)
+
+    assert body.index(PRReviewIdentity.REGULAR.value) < body.index("> [!NOTE]") < body.index("No concerns found")
+    state_marker = body.index("<!-- pr-agent-status-state:")
+    assert body.index("Run history: 5,512 tokens") < state_marker < body.index(REVIEW_STATE)
+    assert body.rstrip().endswith(REVIEW_STATE)
+
+
+def test_applying_the_status_block_twice_gives_the_same_body(review_mode):
+    state = sc.mark_running(sc.record_result(sc.parse_state(""), "review", True, 100, 10, 1, "m"), "ask")
+    once = sc.apply_to_review_body(_review_body(), state, show_cost=False)
+
+    assert sc.apply_to_review_body(once, state, show_cost=False) == once
+
+
+def test_a_later_apply_replaces_what_an_earlier_one_wrote(review_mode):
+    first = sc.mark_running(sc.parse_state(""), "review")
+    second = sc.record_result(first, "review", True, 100, 10, 1, "m")
+
+    rewritten = sc.apply_to_review_body(sc.apply_to_review_body(_review_body(), first, show_cost=False),
+                                        second, show_cost=False)
+
+    assert rewritten == sc.apply_to_review_body(_review_body(), second, show_cost=False)
+
+
+def test_cost_appears_only_with_a_price_table(review_mode):
+    state = sc.record_result(sc.parse_state(""), "review", True, 4410, 1102, 1, "claude-sonnet-5-5",
+                             cost_usd=Decimal("0.01984"))
+    state = sc.record_result(state, "ask", True, 100, 10, 1, "unknown-model")
+
+    priced = sc.apply_to_review_body(_review_body(), state, show_cost=True)
+    tokens_only = sc.apply_to_review_body(_review_body(), state, show_cost=False)
+
+    assert "| Cost |" in priced and "| n/a |" in priced
+    assert "Run history: 5,622 tokens · ≥ $0.02" in priced
+    assert "$" not in tokens_only and "Cost" not in tokens_only
+    assert "Run history: 5,622 tokens" in tokens_only
+
+
+def test_review_rewrite_keeps_the_history_rows_from_before(review_mode):
+    provider = _ReviewProvider()
+    sc.update(provider, lambda s: sc.record_result(s, "describe", True, 1903, 397, 1, "claude-haiku-5-5"))
+    sc.update(provider, lambda s: sc.record_result(s, "ask", True, 50, 5, 1, "m"))
+
+    rewritten = sc.apply_to_review_body(_review_body("New findings."), sc.read_review_status(provider),
+                                        show_cost=False)
+    provider.notes = [{"body": rewritten, "author": 50}]
+
+    body = provider.notes[0]["body"]
+    assert "`/describe`" in body and "`/ask`" in body
+    assert sc.parse_state(body)["totals"]["input"] == 1953
+    assert "New findings." in body
+
+
+def test_running_command_in_review_mode_edits_the_review_comment_and_creates_nothing(review_mode):
+    provider = _ReviewProvider([{"body": _review_body(), "author": 50}])
+
+    sc.update(provider, lambda s: sc.mark_running(s, "review"))
+
+    assert provider.created == 0
+    assert provider.edited == 1
+    [body] = _review_bodies(provider)
+    assert "> [!NOTE]" in body
+    assert "Running `/review`" in body
+
+
+def test_finished_command_removes_the_running_alert_and_keeps_the_review(review_mode):
+    provider = _ReviewProvider([{"body": _review_body("Keep me."), "author": 50}])
+    sc.update(provider, lambda s: sc.mark_running(s, "review"))
+
+    sc.update(provider, lambda s: sc.record_result(s, "review", True, 4410, 1102, 1, "claude-sonnet-5-5"))
+
+    [body] = _review_bodies(provider)
+    assert "> [!NOTE]" not in body
+    assert "Keep me." in body
+    assert "Run history: 5,512 tokens" in body
+
+
+def test_failed_command_shows_a_caution_alert(review_mode):
+    provider = _ReviewProvider([{"body": _review_body(), "author": 50}])
+    sc.update(provider, lambda s: sc.mark_running(s, "review"))
+
+    sc.update(provider, lambda s: sc.record_result(s, "review", False, 100, 0, 1, ""))
+
+    [body] = _review_bodies(provider)
+    assert "> [!CAUTION]" in body
+    assert "> [!NOTE]" not in body
+
+
+def test_describe_creates_one_comment_and_the_following_review_edits_it(review_mode):
+    provider = _ReviewProvider()
+
+    sc.update(provider, lambda s: sc.mark_running(s, "describe"))
+    sc.update(provider, lambda s: sc.record_result(s, "describe", True, 1903, 397, 1, "claude-haiku-5-5"))
+
+    assert provider.created == 1
+    [first] = _review_bodies(provider)
+    assert first.startswith("#### PR Reviewer Guide\n")
+    assert "Run history" in first
+
+    provider.notes[0]["body"] = sc.apply_to_review_body(_review_body(), sc.read_review_status(provider),
+                                                        show_cost=False)
+    sc.update(provider, lambda s: sc.mark_running(s, "review"))
+    sc.update(provider, lambda s: sc.record_result(s, "review", True, 4410, 1102, 1, "claude-sonnet-5-5"))
+
+    assert provider.created == 1
+    assert len(provider.notes) == 1
+    assert "`/describe`" in provider.notes[0]["body"]
+
+
+def test_status_state_of_another_user_is_ignored_in_review_mode(review_mode):
+    forged = sc.apply_to_review_body(_review_body(), sc.record_result(
+        sc.parse_state(""), "review", True, 10**9, 0, 1, ""), show_cost=False)
+    provider = _ReviewProvider([{"body": forged, "author": 7}])
+
+    sc.update(provider, lambda s: sc.record_result(s, "ask", True, 10, 5, 1, ""))
+
+    assert provider.created == 1
+    assert sc.read_review_status(provider)["totals"]["input"] == 10
+
+
+def test_history_is_dropped_first_when_the_comment_is_too_long(review_mode):
+    state = sc.parse_state("")
+    for _ in range(12):
+        state = sc.record_result(state, "ask", True, 1, 1, 1, "m")
+    base = _review_body("x" * 400)
+    full = sc.apply_to_review_body(base, state, show_cost=False)
+    limit = len(full) - 1
+
+    fitted = sc.apply_to_review_body(base, state, show_cost=False, max_chars=limit)
+
+    assert len(fitted) <= limit
+    assert 0 < fitted.count("| `/ask` |") <= 10
+    assert sc.parse_state(fitted)["totals"]["calls"] == 12
+    assert REVIEW_STATE in fitted
+
+
+def test_review_publish_keeps_the_status_block_it_finds_in_the_comment(review_mode):
+    from pr_agent.commands.pr_reviewer import PRReviewer
+
+    provider = _ReviewProvider()
+    sc.update(provider, lambda s: sc.record_result(s, "describe", True, 1903, 397, 1, "claude-haiku-5-5"))
+    reviewer = PRReviewer.__new__(PRReviewer)
+    reviewer.git_provider = provider
+    reviewer._status_block = True
+
+    body = reviewer._persistent_review_body(_review_body("New findings."))
+
+    assert "New findings." in body
+    assert "`/describe`" in body
+    assert sc.parse_state(body)["totals"]["input"] == 1903
+
+
+def test_unknown_status_mode_falls_back_to_separate(monkeypatch):
+    monkeypatch.setitem(get_settings().config, "status_comment_mode", "inline")
+
+    assert sc.status_mode(_ReviewProvider()) == "separate"
+
+
+def test_review_mode_needs_the_review_comment_to_hold_the_status(monkeypatch, review_mode):
+    monkeypatch.setitem(get_settings().pr_reviewer, "persistent_comment", False)
+
+    assert sc.status_mode(_ReviewProvider()) == "separate"
