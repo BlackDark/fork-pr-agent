@@ -110,3 +110,49 @@ def test_review_leaves_the_state_alone_when_off_or_without_verdict(reviewer_sett
 
 def test_setting_is_host_only():
     assert is_repo_host_only_key("gitlab", "reviewer_state_from_verdict")
+
+
+@pytest.mark.parametrize("state, gitlab_state", [("in_progress", "running"), ("review_failed", "failed")])
+def test_progress_states_publish_as_commit_statuses(state, gitlab_state):
+    provider = _provider()
+    provider.mr.source_project_id = 9
+    provider.get_pr_head_sha = MagicMock(return_value="abc")
+
+    assert provider.publish_merge_recommendation_status(state) is True
+
+    commit = provider.gl.projects.get.return_value.commits.get.return_value
+    payload = commit.statuses.create.call_args.args[0]
+    assert payload["state"] == gitlab_state
+    assert payload["name"] == "PR Agent - Review"
+
+
+@pytest.fixture
+def status_settings(monkeypatch):
+    monkeypatch.setitem(get_settings().config, "publish_output", True)
+
+    def configure(verdict_status, progress_status):
+        monkeypatch.setitem(get_settings().pr_reviewer, "publish_merge_recommendation_status", verdict_status)
+        monkeypatch.setitem(get_settings().pr_reviewer, "publish_review_in_progress_status", progress_status)
+    return configure
+
+
+def test_progress_status_is_published_and_remembered(status_settings):
+    status_settings(True, True)
+    reviewer = _reviewer(None)
+    reviewer._review_progress_status_published = False
+    reviewer.git_provider.publish_merge_recommendation_status.return_value = True
+
+    reviewer._publish_review_progress_status("in_progress")
+
+    reviewer.git_provider.publish_merge_recommendation_status.assert_called_once_with("in_progress")
+    assert reviewer._review_progress_status_published is True
+
+
+@pytest.mark.parametrize("verdict_status, progress_status", [(True, False), (False, True), (False, False)])
+def test_progress_status_needs_both_settings(status_settings, verdict_status, progress_status):
+    status_settings(verdict_status, progress_status)
+    reviewer = _reviewer(None)
+
+    reviewer._publish_review_progress_status("in_progress")
+
+    reviewer.git_provider.publish_merge_recommendation_status.assert_not_called()

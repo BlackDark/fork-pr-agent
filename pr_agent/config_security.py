@@ -243,6 +243,7 @@ CLI_HOST_ONLY_KEYS_BY_SECTION = {
         "max_number_of_calls",
         "per_commit_review",
         "publish_merge_recommendation_status",
+        "publish_review_in_progress_status",
         "require_artifact_findings",
         "sensitive_paths",
         "structural_reach_input_file",

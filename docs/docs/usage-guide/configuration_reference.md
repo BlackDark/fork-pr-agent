@@ -183,6 +183,7 @@ See [Review](../commands/review.md#configuration-options).
 | `max_changed_lines` | 100 | Host-only changed-line cap; a larger diff vetoes no_concerns_found. See docs/docs/commands/review.md |
 | `ignored_verdict_checks` | [] | Host-only. Verdict checks that do not gate no_concerns_found: "ci", "staleness", "human_authors", "risk", "changed_lines" |
 | `publish_merge_recommendation_status` | false | Publish the computed verdict as a SHA-scoped check/commit status. See docs/docs/commands/review.md |
+| `publish_review_in_progress_status` | false | With publish_merge_recommendation_status, mark the commit "running" during /review (GitLab). See review.md |
 | `require_failure_modes` | false | ask for up to three concrete failure scenarios and their detection/coverage |
 | `require_artifact_findings` | false | with a CI artifact, list up to five neutral facts from it, each with a quote checked against the artifact. See docs/docs/commands/review.md |
 | `require_priority_files` | false | ask the model which files a human should inspect first |

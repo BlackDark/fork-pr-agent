@@ -361,6 +361,7 @@ class PRReviewer:
     _review_output_touched = False
     _review_published = False
     _keep_review_failure_notices = False
+    _review_progress_status_published = False
 
     def __init__(self, pr_url: str, args: list = None,
                  ai_handler: partial[BaseAiHandler,] = LiteLLMAIHandler, alias_notice: str = ""):
@@ -852,6 +853,7 @@ class PRReviewer:
         self._chunk_progress = None
         self._structured_review_data = None
         self._merge_recommendation_status = None
+        self._review_progress_status_published = False
         self._approval_model_fields = (None, None)
         self._approval_unread_file_count = 0
         self._review_done = self._review_degraded = self._review_labels_degraded = (
@@ -860,6 +862,7 @@ class PRReviewer:
         # An approval stands only for a run that finished clean; a new run starts without one.
         if self._auto_approval_enabled():
             self._withdraw_auto_approval("a new review started")
+        self._publish_review_progress_status("in_progress")
         try:
             if not self.git_provider.get_files():
                 get_logger().info(f"PR has no files: {self.pr_url}, skipping review")
@@ -1122,6 +1125,9 @@ class PRReviewer:
             if review_completed and not review_failed:
                 self._publish_merge_recommendation_status()
                 self._set_reviewer_state_from_verdict()
+            elif self._review_progress_status_published:
+                # Never leave a "running" status behind: it would hold the merge indefinitely.
+                self._publish_review_progress_status("review_failed")
             if review_failed:
                 # Record the failure here, where `review_failed` is consumed: the branches above
                 # set it and go on to publish a failure comment instead of raising, so the run
@@ -1239,6 +1245,22 @@ class PRReviewer:
             self.git_provider.set_own_reviewer_state(verdict)
         except Exception as e:
             get_logger().warning(f"Setting the reviewer state failed: {type(e).__name__}")
+
+    def _publish_review_progress_status(self, state: str) -> None:
+        """Mark the reviewed commit while /review runs, so a required status holds the merge."""
+        settings = get_settings()
+        if not (settings.config.publish_output
+                and _as_bool(settings.pr_reviewer.get("publish_merge_recommendation_status", False))
+                and _as_bool(settings.pr_reviewer.get("publish_review_in_progress_status", False))):
+            return
+        publisher = getattr(self.git_provider, "publish_merge_recommendation_status", None)
+        if not callable(publisher):
+            return
+        try:
+            if publisher(state):
+                self._review_progress_status_published = True
+        except Exception as e:
+            get_logger().warning(f"Failed to publish the review progress status {state}: {type(e).__name__}")
 
     def _publish_merge_recommendation_status(self) -> None:
         recommendation = getattr(self, "_merge_recommendation_status", None)

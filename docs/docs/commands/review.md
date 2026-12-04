@@ -767,6 +767,10 @@ own recommendation and risk level always apply. The setting is host-only.
 - `publish_merge_recommendation_status`: publishes the verdict for the exact reviewed head SHA. GitHub uses the
   `PR Agent - Review` check run; GitLab uses a commit status.
 
+On GitLab, `pr_reviewer.publish_review_in_progress_status = true` also marks the reviewed commit as `running` when
+`/review` starts. With "Pipelines must succeed", that holds an auto-merge until the verdict arrives. A review that
+ends without a verdict sets `failed`, so a running status is never left behind.
+
 `needs_review` publishes as neutral on GitHub and skipped on GitLab, so it does not block merges by itself.
 `changes_required` publishes as failure/failed and blocks merges when that status is required. To require it, add
 `PR Agent - Review` as a required status/check in your GitHub branch protection rule or ruleset, or require the

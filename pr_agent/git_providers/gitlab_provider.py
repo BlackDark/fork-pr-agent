@@ -188,6 +188,12 @@ def _removed_lines_from_patch(patch: str) -> set:
     return removed
 
 
+_STATUS_DESCRIPTIONS = {
+    "in_progress": "PR-Agent review in progress",
+    "review_failed": "PR-Agent review did not complete",
+}
+
+
 def _eligible_own_inline_thread(discussion, own_user_id: int):
     """Position dict of a bot-owned, open, resolvable text thread, else None."""
     notes = discussion.attributes.get('notes') or []
@@ -1835,11 +1841,17 @@ class GitLabProvider(GitProvider):
             return False
 
     def publish_merge_recommendation_status(self, recommendation: str) -> bool:
-        """Publish the computed verdict as a GitLab commit status on the reviewed head SHA."""
+        """Publish the computed verdict as a GitLab commit status on the reviewed head SHA.
+
+        ``in_progress`` and ``review_failed`` are not verdicts: they mark a review that is running
+        or that ended without one, so "Pipelines must succeed" holds the merge until a verdict.
+        """
         states = {
             "no_concerns_found": "success",
             "needs_review": "skipped",
             "changes_required": "failed",
+            "in_progress": "running",
+            "review_failed": "failed",
         }
         state = states.get(recommendation)
         if state is None:
@@ -1859,7 +1871,8 @@ class GitLabProvider(GitProvider):
             commit.statuses.create({
                 "state": state,
                 "name": "PR Agent - Review",
-                "description": f"Computed merge recommendation: {recommendation}",
+                "description": _STATUS_DESCRIPTIONS.get(recommendation,
+                                                        f"Computed merge recommendation: {recommendation}"),
             })
             return True
         except (GitlabError, RequestException) as e:
