@@ -1,4 +1,5 @@
 import asyncio
+import contextvars
 from decimal import Decimal
 
 import pytest
@@ -6,9 +7,11 @@ import pytest
 from pr_agent.algo.run_details import (
     RunDetails,
     add_token_usage,
+    ai_call_attempt,
     get_run_details,
     init_run_details,
     record_ai_call,
+    record_failed_ai_call,
     record_model_used,
 )
 
@@ -362,3 +365,46 @@ def test_invalid_nested_cached_tokens_are_ignored(invalid):
     add_token_usage({"prompt_tokens_details": {"cached_tokens": invalid}})
 
     assert details.cache_read_tokens == 0
+
+
+def test_call_that_fails_after_sending_makes_the_table_cost_a_lower_bound():
+    details = init_run_details()
+    record_ai_call({"prompt_tokens": 100, "completion_tokens": 10}, model="m")
+
+    with pytest.raises(TimeoutError), ai_call_attempt():
+        raise TimeoutError("read timed out")
+
+    assert details.table_cost_complete is False
+    assert details.num_ai_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_call_cancelled_in_flight_makes_the_table_cost_a_lower_bound():
+    details = init_run_details()
+    started = asyncio.Event()
+
+    async def call():
+        with ai_call_attempt():
+            started.set()
+            await asyncio.sleep(3600)
+
+    task = asyncio.create_task(call())
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert details.table_cost_complete is False
+
+
+def test_attempt_that_succeeds_keeps_the_table_cost_exact():
+    details = init_run_details()
+
+    with ai_call_attempt():
+        pass
+
+    assert details.table_cost_complete is True
+
+
+def test_failed_call_outside_a_run_is_ignored():
+    contextvars.Context().run(record_failed_ai_call)

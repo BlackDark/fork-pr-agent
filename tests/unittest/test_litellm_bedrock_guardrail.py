@@ -6,6 +6,7 @@ import openai
 import pytest
 
 import pr_agent.algo.ai_handlers.litellm_ai_handler as litellm_handler
+from pr_agent.algo.run_details import init_run_details
 from pr_agent.config_security import REPO_OVERRIDABLE_KEYS_BY_HOST_SECTION
 
 MODEL = "bedrock/converse/arn:aws:bedrock:eu-central-1:123456789012:application-inference-profile/abc123"
@@ -159,6 +160,7 @@ async def test_health_probe_applies_guardrail(monkeypatch):
 @pytest.mark.asyncio
 async def test_guardrail_intervention_raises_instead_of_returning_block_message(monkeypatch):
     handler = _handler(monkeypatch, "gr-123", "1")
+    details = init_run_details()
     blocked = MagicMock()
     response = {"choices": [{"message": {"content": "Sorry, blocked."}, "finish_reason": "content_filter"}]}
     blocked.usage = None
@@ -170,6 +172,7 @@ async def test_guardrail_intervention_raises_instead_of_returning_block_message(
             await handler.chat_completion(model=MODEL, system="sys", user="usr")
 
     assert mock_call.call_count == 1
+    assert details.table_cost_complete is False
 
 
 def test_bedrock_section_is_host_only():

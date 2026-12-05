@@ -6,7 +6,7 @@ from tenacity import retry, retry_if_exception_type, retry_if_not_exception_type
 
 from pr_agent.algo.ai_handlers.base_ai_handler import BaseAiHandler
 from pr_agent.algo.ai_handlers.litellm_ai_handler import _message_logging_disabled
-from pr_agent.algo.run_details import record_ai_call
+from pr_agent.algo.run_details import ai_call_attempt, record_ai_call
 from pr_agent.config_loader import get_settings
 from pr_agent.log import get_logger
 
@@ -58,13 +58,14 @@ class OpenAIHandler(BaseAiHandler):
                 get_logger().debug("Prompts", artifact={"system": system, "user": user})
             messages = self.build_request_messages(model, system, user)
             client = AsyncOpenAI()
-            chat_completion = await client.chat.completions.create(
-                model=model,
-                messages=messages,
-                temperature=temperature,
-            )
-            resp = chat_completion.choices[0].message.content
-            finish_reason = chat_completion.choices[0].finish_reason
+            with ai_call_attempt():
+                chat_completion = await client.chat.completions.create(
+                    model=model,
+                    messages=messages,
+                    temperature=temperature,
+                )
+                resp = chat_completion.choices[0].message.content
+                finish_reason = chat_completion.choices[0].finish_reason
             usage = chat_completion.usage
             if not hide_message_logs:
                 get_logger().debug("AI response", artifact={"response": resp, "messages": messages})

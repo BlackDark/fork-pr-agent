@@ -7,7 +7,10 @@ copied into ``asyncio`` child tasks while still referencing the same mutable
 stay isolated between concurrent requests.
 """
 
+import asyncio
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
@@ -64,7 +67,8 @@ class RunDetails:
     known_cost_call_count: int = 0
     model_costs_usd: dict[str, Decimal] = field(default_factory=dict)
     # Estimate from the host's config.model_prices table, priced per call. Turns False as soon as one
-    # successful call has no usable price, so a total built from it is a lower bound.
+    # successful call has no usable price, or a call fails after its request may have been sent, so a
+    # total built from it is a lower bound.
     table_cost_usd: Decimal = field(default_factory=lambda: Decimal(0))
     table_cost_complete: bool = True
     # Monotonic reference taken when the collector is installed, i.e. at the top of the
@@ -263,3 +267,24 @@ def record_ai_call(usage=None, model: str | None = None, cost_usd=None) -> None:
         details.known_cost_call_count += 1
         model_name = model or "unknown"
         details.model_costs_usd[model_name] = details.model_costs_usd.get(model_name, Decimal(0)) + cost
+
+
+def record_failed_ai_call() -> None:
+    """Mark the price-table cost as a lower bound after a model call failed once its request may have been sent.
+
+    The provider may have billed the call, but its usage is unknown, so the call cannot be priced.
+    """
+    details = get_run_details()
+    if details is None:
+        return
+    details.table_cost_complete = False
+
+
+@contextmanager
+def ai_call_attempt() -> Iterator[None]:
+    """Wrap the part of a model call that runs once its request may have been sent; a failure there is recorded."""
+    try:
+        yield
+    except (Exception, asyncio.CancelledError):
+        record_failed_ai_call()
+        raise

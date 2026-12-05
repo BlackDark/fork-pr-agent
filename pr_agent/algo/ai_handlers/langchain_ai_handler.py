@@ -5,7 +5,7 @@ import openai
 from tenacity import retry, retry_if_exception_type, retry_if_not_exception_type, stop_after_attempt
 
 from pr_agent.algo.ai_handlers.base_ai_handler import BaseAiHandler, api_version_text
-from pr_agent.algo.run_details import record_ai_call
+from pr_agent.algo.run_details import ai_call_attempt, record_ai_call
 from pr_agent.algo.token_budget import _as_int, get_max_input_tokens, get_max_tokens
 from pr_agent.config_loader import get_settings
 from pr_agent.log import get_logger
@@ -131,17 +131,18 @@ class LangChainOpenAIHandler(BaseAiHandler):
                 raise NotImplementedError(error_message)
 
             # Handle parameters based on LLM type
-            if isinstance(llm, (ChatOpenAI, AzureChatOpenAI)):
-                # OpenAI models support all parameters
-                resp = await llm.ainvoke(
-                    input=messages,
-                    model=model,
-                    temperature=temperature
-                )
-            else:
-                # Other LLMs (like Gemini) only support input parameter
-                get_logger().info(f"Using simplified ainvoke for {type(llm)}")
-                resp = await llm.ainvoke(input=messages)
+            with ai_call_attempt():
+                if isinstance(llm, (ChatOpenAI, AzureChatOpenAI)):
+                    # OpenAI models support all parameters
+                    resp = await llm.ainvoke(
+                        input=messages,
+                        model=model,
+                        temperature=temperature
+                    )
+                else:
+                    # Other LLMs (like Gemini) only support input parameter
+                    get_logger().info(f"Using simplified ainvoke for {type(llm)}")
+                    resp = await llm.ainvoke(input=messages)
 
             metadata = getattr(resp, "response_metadata", None)
             if isinstance(metadata, dict):
