@@ -337,7 +337,8 @@ comment would exceed the provider's length limit, the history is shortened to it
 totals stay in the hidden state. The review rewrites keep the history.
 
 Review mode needs `pr_reviewer.compact_layout` and `pr_reviewer.persistent_comment`, a provider with Markdown and
-verifiable comment authorship, and it turns off `pr_reviewer.final_update_message`, since that note would be a
+verifiable comment authorship, and a review published as a comment rather than a check run
+(`github.publish_as_check_run`). It turns off `pr_reviewer.final_update_message`, since that note would be a
 second PR-Agent comment. Otherwise, and with `status_comment_mode = "separate"`, the status is a comment of its own,
 and `pr_reviewer.final_update_message = false` drops the separate "Persistent review updated" note. An unknown mode
 value is logged and treated as `"separate"`. A repository's `.pr_agent.toml` can set the mode; a comment argument cannot.

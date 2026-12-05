@@ -20,7 +20,7 @@ from pr_agent.algo.comment_identity import (
     render_hidden_marker,
 )
 from pr_agent.algo.i18n import t
-from pr_agent.algo.setting_utils import _as_bool_setting
+from pr_agent.algo.setting_utils import _as_bool_setting, review_published_as_check_run
 from pr_agent.algo.status_render import (
     apply_to_review_body,
     encode_state,
@@ -59,7 +59,8 @@ def _review_comment_can_hold_status(git_provider) -> bool:
             and _as_bool_setting(pr_reviewer.get("compact_layout", True))
             and _as_bool_setting(pr_reviewer.get("persistent_comment", True))
             and bool(git_provider.supports_comment_editing())
-            and comment_authorship_available(git_provider))
+            and comment_authorship_available(git_provider)
+            and not review_published_as_check_run(git_provider))
 
 
 def review_mode_active(git_provider) -> bool:
@@ -223,7 +224,9 @@ def _update_review_comment(git_provider, change) -> None:
     if comment is None:
         marker = render_hidden_marker(PRReviewIdentity.REGULAR.value, git_provider)
         new_body = f"#### {get_review_heading()}\n\n{marker}\n"
-        git_provider.publish_comment(apply_to_review_body(new_body, state, show_cost=prices_configured()))
+        thread_kwargs = {"as_thread": True} if git_provider.should_publish_review_as_thread() else {}
+        git_provider.publish_comment(apply_to_review_body(new_body, state, show_cost=prices_configured()),
+                                     **thread_kwargs)
         return
     rendered = apply_to_review_body(body, state, show_cost=prices_configured(),
                                     max_chars=_provider_comment_limit(git_provider))

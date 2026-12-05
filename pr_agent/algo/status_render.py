@@ -12,10 +12,10 @@ import re
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from pr_agent.algo.i18n import t
+from pr_agent.algo.review_finding_state import split_review_state_marker
 
 _STATE_PREFIX = "<!-- pr-agent-status-state:"
 _STATE_SUFFIX = "-->"
-_REVIEW_STATE_NAMESPACE = "<!-- pr-agent-review-state"
 _REVIEW_HISTORY_ROWS = 10
 _ALERT_MARKER = "<!-- pr-agent-status-alert -->"
 _HISTORY_MARKER = "<!-- pr-agent-run-history -->"
@@ -73,12 +73,25 @@ def parse_state(body: str) -> dict:
     totals = state.get("totals")
     if not isinstance(totals, dict) or not isinstance(state.get("commands"), list):
         return empty_state()
-    for key in ("input", "output", "calls"):
-        if not isinstance(totals.get(key), int) or totals[key] < 0:
-            return empty_state()
-    if not _valid_cost_totals(totals):
+    if not all(_valid_count(totals.get(key)) for key in ("input", "output", "calls")):
+        return empty_state()
+    if not _valid_cost_totals(totals) or not all(_valid_command(entry) for entry in state["commands"]):
         return empty_state()
     return state
+
+
+def _valid_count(value) -> bool:
+    return isinstance(value, int) and value >= 0
+
+
+def _valid_command(entry) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    if any(not isinstance(entry.get(key, ""), str) for key in ("command", "at", "model")):
+        return False
+    if not all(_valid_count(entry.get(key, 0)) for key in ("input", "output")):
+        return False
+    return entry.get("cost") is None or money(entry["cost"]) is not None
 
 
 def _valid_cost_totals(totals: dict) -> bool:
@@ -177,6 +190,7 @@ def apply_to_review_body(body: str, state: dict, *, show_cost: bool, max_chars: 
     history is dropped first (to its last rows, then entirely), and the oldest commands are dropped from the
     marker only if it still does not fit.
     """
+    body = (body or "").replace("\r\n", "\n")
     content = _insert_alert(_strip_status_blocks(body), render_running_alert(state))
     for max_rows in (None, _REVIEW_HISTORY_ROWS, 0):
         rendered = _assemble(content, state, show_cost=show_cost, max_rows=max_rows)
@@ -192,7 +206,7 @@ def apply_to_review_body(body: str, state: dict, *, show_cost: bool, max_chars: 
 
 
 def _strip_status_blocks(body: str) -> str:
-    body = _ALERT_RE.sub("", body or "")
+    body = _ALERT_RE.sub("", body)
     body = _HISTORY_RE.sub("", body)
     return _STATE_RE.sub("", body).rstrip()
 
@@ -207,9 +221,8 @@ def _insert_alert(content: str, alert: str) -> str:
 def _assemble(content: str, state: dict, *, show_cost: bool, max_rows: int | None) -> str:
     shows_history = bool(state["commands"]) and max_rows != 0
     history = render_run_history(state, show_cost=show_cost, max_rows=max_rows) if shows_history else ""
-    review_at = content.rfind(_REVIEW_STATE_NAMESPACE)
-    head, tail = (content, "") if review_at < 0 else (content[:review_at].rstrip(), content[review_at:])
-    body = "\n\n".join(part for part in (head, history, encode_state(state)) if part)
+    head, tail = split_review_state_marker(content)
+    body = "\n\n".join(part for part in (head.rstrip(), history, encode_state(state)) if part)
     if tail:
         body = f"{body}\n\n{tail}"
     return body.rstrip() + "\n"

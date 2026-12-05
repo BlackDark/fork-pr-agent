@@ -54,3 +54,9 @@ def normalize_setting_list(value, *, split_commas: bool = False) -> list:
     if isinstance(value, (list, tuple, set)):
         return list(value)
     return [value]
+
+
+def review_published_as_check_run(git_provider) -> bool:
+    """Whether ``/review`` publishes to a GitHub Check Run instead of a comment."""
+    return bool(getattr(getattr(get_settings(), "github", None), "publish_as_check_run", False)
+                and callable(getattr(git_provider, "_publish_check_run", None)))

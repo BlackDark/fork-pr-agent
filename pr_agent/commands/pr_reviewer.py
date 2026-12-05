@@ -105,7 +105,7 @@ from pr_agent.algo.run_output import (
     show_custom_comment_footer,
     show_relevant_configurations,
 )
-from pr_agent.algo.setting_utils import _as_bool_setting, get_writing_style_context
+from pr_agent.algo.setting_utils import _as_bool_setting, get_writing_style_context, review_published_as_check_run
 from pr_agent.algo.skills_loader import get_skills_context
 from pr_agent.algo.structural_reach import build_structural_reach
 from pr_agent.algo.suggestion_checks import (
@@ -1186,10 +1186,7 @@ class PRReviewer:
         provider = getattr(self, "git_provider", None)
         if provider is None:
             return False
-        if (
-            getattr(getattr(settings, "github", None), "publish_as_check_run", False)
-            and callable(getattr(provider, "_publish_check_run", None))
-        ):
+        if review_published_as_check_run(provider):
             return False
         if getattr(getattr(self, "incremental", None), "is_incremental", False):
             return False
@@ -1225,18 +1222,11 @@ class PRReviewer:
         )
 
     def _publish_review_check_run(self, pr_review: str) -> bool:
-        if not getattr(
-            getattr(get_settings(), "github", None),
-            "publish_as_check_run",
-            False,
-        ):
-            return False
-        publisher = getattr(self.git_provider, "_publish_check_run", None)
-        if not callable(publisher):
+        if not review_published_as_check_run(self.git_provider):
             return False
         self._review_output_touched = True
         try:
-            return publisher(pr_review, "review") is True
+            return self.git_provider._publish_check_run(pr_review, "review") is True
         except Exception as error:
             get_logger().warning(
                 f"Failed to publish review check run, error: {error}"
@@ -1494,13 +1484,13 @@ class PRReviewer:
             return pr_review
         try:
             state = status_comment.read_review_status(self.git_provider)
+            return status_render.apply_to_review_body(
+                pr_review, state, show_cost=status_comment.prices_configured(),
+                max_chars=self._review_comment_limit(),
+            )
         except Exception as e:
-            get_logger().warning(f"Could not read the status block of the review comment, error: {e}")
+            get_logger().warning(f"Could not keep the status block of the review comment, error: {e}")
             return pr_review
-        return status_render.apply_to_review_body(
-            pr_review, state, show_cost=status_comment.prices_configured(),
-            max_chars=self._review_comment_limit(),
-        )
 
     def _review_comment_limit(self) -> int | None:
         for attribute in ("max_comment_chars", "max_comment_length"):

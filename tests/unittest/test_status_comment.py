@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from pr_agent.algo import status_comment as sc
-from pr_agent.algo.comment_identity import PRReviewIdentity, comment_carries_other_identity
+from pr_agent.algo.comment_identity import PRReviewIdentity, comment_carries_other_identity, comment_matches_identity
 from pr_agent.algo.review_finding_state import serialize_review_state
 from pr_agent.algo.status_render import encode_state, format_cost
 from pr_agent.config_loader import get_settings
@@ -25,6 +25,7 @@ class _Provider:
         self.notes = [dict(note) for note in notes]
         self.created = 0
         self.edited = 0
+        self.publish_kwargs = []
 
     def supports_comment_editing(self):
         return True
@@ -39,8 +40,9 @@ class _Provider:
     def is_comment_authored_by_pr_agent(self, comment):
         return comment["author"] == 50
 
-    def publish_comment(self, body):
+    def publish_comment(self, body, **kwargs):
         self.created += 1
+        self.publish_kwargs.append(kwargs)
         self.notes.append({"body": body, "author": 50})
 
     def edit_comment(self, comment, body):
@@ -192,6 +194,7 @@ def test_a_comment_argument_cannot_toggle_the_status_comment():
     from pr_agent.algo.cli_args import CliArgs
 
     assert CliArgs.validate_user_args(["--config.status_comment"])[0] is False
+    assert CliArgs.validate_user_args(["--config.status_comment_mode=separate"])[0] is False
 
 
 PRICED = {"anthropic/claude-sonnet-5-5": {"input": 2, "output": 10}}
@@ -313,6 +316,9 @@ class _ReviewProvider(_Provider):
 
     def supports_review_finding_state(self):
         return True
+
+    def should_publish_review_as_thread(self):
+        return False
 
 
 @pytest.fixture
@@ -503,3 +509,114 @@ def test_review_mode_needs_the_review_comment_to_hold_the_status(monkeypatch, re
     monkeypatch.setitem(get_settings().pr_reviewer, "persistent_comment", False)
 
     assert sc.status_mode(_ReviewProvider()) == "separate"
+
+
+class _GitlabThreadProvider(_ReviewProvider):
+    def should_publish_review_as_thread(self):
+        return True
+
+
+@pytest.mark.parametrize(("provider_class", "kwargs"), [
+    (_ReviewProvider, {}),
+    (_GitlabThreadProvider, {"as_thread": True}),
+])
+def test_status_creates_the_review_comment_as_the_reviewer_would(review_mode, provider_class, kwargs):
+    provider = provider_class()
+
+    sc.update(provider, lambda s: sc.mark_running(s, "review"))
+
+    assert provider.publish_kwargs == [kwargs]
+
+
+def test_a_finding_quoting_the_review_state_marker_stays_whole(review_mode):
+    quoted = "The diff adds `<!-- pr-agent-review-state` to a template."
+    body = (f"#### PR Reviewer Guide\n\n{PRReviewIdentity.REGULAR.value}\n\n{quoted}\n\nMore text.\n")
+    state = sc.record_result(sc.parse_state(""), "review", True, 100, 10, 1, "m")
+
+    applied = sc.apply_to_review_body(body, state, show_cost=False)
+
+    assert f"{quoted}\n\nMore text." in applied
+    assert applied.index("More text.") < applied.index("Run history")
+    assert applied.rstrip().endswith(encode_state(state))
+
+
+@pytest.mark.parametrize("commands", [
+    ["bad"],
+    [{"command": "review", "input": "100"}],
+    [{"command": "review", "output": -1}],
+    [{"command": "review", "at": 5}],
+    [{"command": "review", "model": None}],
+    [{"command": "review", "cost": "cheap"}],
+])
+def test_a_corrupted_command_entry_starts_fresh(commands):
+    corrupted = {**sc.parse_state(""), "commands": commands}
+
+    assert sc.parse_state(encode_state(corrupted)) == sc.parse_state("")
+
+
+def test_review_mode_overwrites_a_corrupted_status_state(review_mode):
+    corrupted = {**sc.parse_state(""), "commands": [{"command": "review", "input": "100"}]}
+    provider = _ReviewProvider([{"body": f"{_review_body()}\n\n{encode_state(corrupted)}", "author": 50}])
+
+    sc.update(provider, lambda s: sc.record_result(s, "ask", True, 10, 5, 1, "m"))
+
+    [body] = _review_bodies(provider)
+    assert [entry["command"] for entry in sc.parse_state(body)["commands"]] == ["ask"]
+
+
+def test_review_publish_keeps_the_review_when_the_status_block_cannot_render(review_mode, monkeypatch):
+    from pr_agent.algo import status_render
+    from pr_agent.commands.pr_reviewer import PRReviewer
+
+    def broken(*_args, **_kwargs):
+        raise ValueError("broken status")
+
+    monkeypatch.setattr(status_render, "apply_to_review_body", broken)
+    reviewer = PRReviewer.__new__(PRReviewer)
+    reviewer.git_provider = _ReviewProvider()
+    reviewer._status_block = True
+
+    assert reviewer._persistent_review_body(_review_body()) == _review_body()
+
+
+def test_a_crlf_body_is_rewritten_like_its_lf_form(review_mode):
+    state = sc.mark_running(sc.record_result(sc.parse_state(""), "review", True, 100, 10, 1, "m"), "ask")
+    lf = sc.apply_to_review_body(_review_body(), state, show_cost=False)
+    crlf = lf.replace("\n", "\r\n")
+
+    rewritten = sc.apply_to_review_body(crlf, state, show_cost=False)
+
+    assert rewritten == lf
+    assert sc.apply_to_review_body(rewritten, state, show_cost=False) == rewritten
+    assert comment_matches_identity(rewritten, PRReviewIdentity.REGULAR.value)
+    assert PRReviewIdentity.REGULAR.value in rewritten.splitlines()[:5]
+    assert rewritten.count("> [!NOTE]") == 1
+
+
+def test_a_full_comment_drops_the_history_then_the_oldest_commands(review_mode):
+    state = sc.parse_state("")
+    for index in range(12):
+        state = sc.record_result(state, f"ask{index}", True, 1, 1, 1, "m")
+    base = _review_body()
+    limit = len(base) + len(encode_state(state)) - 50
+
+    fitted = sc.apply_to_review_body(base, state, show_cost=False, max_chars=limit)
+
+    kept = sc.parse_state(fitted)
+    assert len(fitted) <= limit
+    assert "Run history" not in fitted
+    assert 0 < len(kept["commands"]) < 12
+    assert kept["commands"][-1]["command"] == "ask11"
+    assert kept["totals"]["calls"] == 12
+    assert fitted.rstrip().endswith(REVIEW_STATE)
+
+
+def test_review_mode_is_off_when_the_review_is_a_check_run(monkeypatch, review_mode):
+    class _CheckRunProvider(_ReviewProvider):
+        def _publish_check_run(self, text, name):
+            return True
+
+    monkeypatch.setitem(get_settings().github, "publish_as_check_run", True)
+
+    assert sc.status_mode(_CheckRunProvider()) == "separate"
+    assert sc.status_mode(_ReviewProvider()) == "review"

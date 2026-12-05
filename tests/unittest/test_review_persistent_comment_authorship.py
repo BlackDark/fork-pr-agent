@@ -398,6 +398,34 @@ async def test_control_github_pat_rerun_edits_the_previous_review(monkeypatch, r
     assert "pr-agent-review-state:v1" in previous.body
 
 
+@pytest.mark.parametrize(("status_comment", "expected"), [(True, False), (False, True)])
+async def test_status_block_suppresses_the_final_update_message(monkeypatch, review_settings, status_comment,
+                                                                 expected):
+    monkeypatch.setitem(review_settings.config, "status_comment", status_comment)
+    monkeypatch.setitem(review_settings.config, "status_comment_mode", "review")
+    monkeypatch.setitem(review_settings.pr_reviewer, "compact_layout", True)
+    monkeypatch.setitem(review_settings.pr_reviewer, "final_update_message", True)
+    previous = FakeComment(_previous_persistent_review(), "reviewer-bot")
+    provider = _github_provider(monkeypatch, "user", comments=[previous],
+                                bot_login="reviewer-bot", user_login="reviewer-bot")
+    _wire_reviewer(monkeypatch, provider)
+    requested = []
+    for name in ("publish_persistent_comment", "publish_persistent_comment_full"):
+        publish = getattr(provider, name)
+
+        def spy(*args, _publish=publish, **kwargs):
+            if "final_update_message" in kwargs:
+                requested.append(kwargs["final_update_message"])
+            return _publish(*args, **kwargs)
+
+        monkeypatch.setattr(provider, name, spy)
+
+    await PRReviewer(PR_URL, ai_handler=FakeAIHandler).run()
+
+    assert requested == [expected]
+    assert ("pr-agent-status-state:" in previous.body) is status_comment
+
+
 async def test_forged_review_comment_is_never_edited(monkeypatch, review_settings):
     """A comment carrying the identity marker but written by somebody else stays untouched."""
     review_settings.set("CONFIG.IS_AUTO_COMMAND", True)
