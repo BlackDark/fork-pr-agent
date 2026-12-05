@@ -160,8 +160,9 @@ def test_threads_of_addressed_findings_are_resolved_even_with_human_replies(monk
 
 @pytest.mark.parametrize("thread", [
     _thread(7, "tools/a.py", 20),  # a person's thread on the same line
-    _thread(50, "tools/a.py", 20, resolved=True),  # already resolved
+    _thread(7, "tools/a.py", 20, resolved=True),
     _thread(50, "tools/a.py", 20, body="a plain note without PR-Agent markers"),
+    _thread(50, "tools/a.py", 9, resolved=True),  # PR-Agent's resolved thread on another line
 ])
 def test_other_threads_on_the_line_stay_untouched(monkeypatch, thread):
     provider = _gitlab_with_threads([thread], monkeypatch)
@@ -169,6 +170,17 @@ def test_other_threads_on_the_line_stay_untouched(monkeypatch, thread):
     assert provider.resolve_threads_of_resolved_findings(
         [{"finding_id": "f1", "path": "tools/a.py", "line_start": 20}]) == 0
     thread.save.assert_not_called()
+
+
+def test_thread_an_earlier_sweep_resolved_counts_as_resolved(monkeypatch):
+    swept = _thread(50, "tools/a.py", 20, resolved=True)
+    unrelated = _thread(50, "tools/a.py", 30)
+    provider = _gitlab_with_threads([swept, unrelated], monkeypatch)
+
+    assert provider.resolve_threads_of_resolved_findings(
+        [{"finding_id": "f1", "path": "tools/a.py", "line_start": 20}]) == 1
+    swept.save.assert_not_called()
+    unrelated.save.assert_not_called()
 
 
 def test_finding_based_resolution_follows_the_auto_resolve_setting(monkeypatch):

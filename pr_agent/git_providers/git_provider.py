@@ -1179,7 +1179,10 @@ class GitProvider(ABC):
         pass
 
     def resolve_threads_of_resolved_findings(self, resolved: list[dict]) -> int:
-        """Resolve inline threads of findings the review state marked as addressed; 0 when unsupported."""
+        """Resolve inline threads of findings the review state marked as addressed.
+
+        Returns how many of those threads are resolved afterwards, already resolved ones included; 0 when unsupported.
+        """
         return 0
 
     def supports_comment_editing(self) -> bool:

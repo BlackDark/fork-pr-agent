@@ -54,7 +54,7 @@ def convert_to_compact_review_markdown(
     if checks:
         sections.append(checks)
     if show_reviewer_guide:
-        guide = _reviewer_guide_section(review, len(findings))
+        guide = _reviewer_guide_section(review, len(findings), risk_in_alert=bool(alert))
         if guide:
             sections.append(guide)
     blocks = _legacy_blocks(review, git_provider)
@@ -273,14 +273,15 @@ def _guide_row(key: str, value: Any, open_count: int) -> tuple[str, str] | None:
     if name == "key_issues_to_review":
         text = t("review.compact_key_issues_open", count=open_count) if open_count else t("review.compact_none")
         return f"⚡ **{t('review.compact_key_issues')}**", text
+    if name == "risk_level":
+        return f"⚠️ **{t('review.compact_risk')}**", _cell(html.escape(_risk_text(value)))
     label = key.replace("_", " ").capitalize()
     return f"**{label}**", _cell(html.escape(_flatten(value)))
 
 
 # Rendered by the legacy converter as their own table rows, so the compact comment keeps their content.
 _LEGACY_BLOCK_KEYS = ("structural_reach", "risk_checks", "deterministic_risk", "failure_modes", "artifact_findings")
-_GUIDE_SKIPPED_KEYS = ("merge_recommendation", "merge_recommendation_checks", "risk_level", "todo_summary",
-                       *_LEGACY_BLOCK_KEYS)
+_GUIDE_SKIPPED_KEYS = ("merge_recommendation", "merge_recommendation_checks", "todo_summary", *_LEGACY_BLOCK_KEYS)
 
 
 def _legacy_blocks(review: dict, git_provider) -> str:
@@ -292,10 +293,12 @@ def _legacy_blocks(review: dict, git_provider) -> str:
     return f"<table>\n{rows}" if found else ""
 
 
-def _reviewer_guide_section(review: dict, open_count: int) -> str:
+def _reviewer_guide_section(review: dict, open_count: int, *, risk_in_alert: bool) -> str:
     rows = []
     for key, value in review.items():
         if key in _GUIDE_SKIPPED_KEYS or (value in _EMPTY_VALUES and key != "key_issues_to_review"):
+            continue
+        if key == "risk_level" and risk_in_alert:
             continue
         row = _guide_row(key, value, open_count)
         if row is not None and row[1]:

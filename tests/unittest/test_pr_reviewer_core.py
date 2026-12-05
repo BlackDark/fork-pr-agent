@@ -36,6 +36,7 @@ from pr_agent.git_providers.git_provider import (
     GitProvider,
     IncompleteBitbucketPullRequestFilesError,
     IncompletePullRequestFilesError,
+    PRCommit,
 )
 from pr_agent.git_providers.github_provider import GithubProvider
 from pr_agent.git_providers.gitlab_provider import GitLabProvider
@@ -1021,6 +1022,41 @@ def test_prepare_pr_review_compact_layout_setting_selects_the_renderer(compact_l
         settings.pr_reviewer.compact_layout = original
 
     assert review.startswith(expected)
+
+
+@pytest.mark.parametrize("commit_review", [False, True])
+@pytest.mark.parametrize("issue_count, published", [(1, True), (0, False)])
+def test_compact_review_publishes_when_every_finding_went_inline(monkeypatch, issue_count, published, commit_review):
+    issues = [_key_issue()] * issue_count
+    settings = get_settings()
+    monkeypatch.setitem(settings.config, "publish_output", True)
+    monkeypatch.setitem(settings.pr_reviewer, "compact_layout", True)
+    monkeypatch.setitem(settings.pr_reviewer, "inline_key_issues", True)
+    monkeypatch.setitem(settings.pr_reviewer, "publish_output_no_suggestions", False)
+    reviewer = _make_prediction_reviewer()
+    reviewer.git_provider.get_diff_files.return_value = []
+    reviewer.git_provider.is_supported.return_value = True
+    reviewer.set_review_labels = MagicMock()
+    reviewer.prediction = "review: {}"
+    if commit_review:
+        reviewer._review_commit = PRCommit("a" * 40, "fix the lock", "https://example/pr/1/commits/aaaaaaa")
+
+    def publish_every_finding_inline(data):
+        data = copy.deepcopy(data)
+        data["review"].pop("key_issues_to_review", None)
+        return data
+
+    reviewer._publish_key_issues_as_inline_comments = publish_every_finding_inline
+    with (
+        patch("pr_agent.commands.pr_reviewer.load_yaml",
+              return_value={"review": {"merge_recommendation": "changes_required", "key_issues_to_review": issues}}),
+        patch("pr_agent.commands.pr_reviewer.github_action_output"),
+    ):
+        review = reviewer._prepare_pr_review()
+
+    assert ("Open findings: 1" in review) is published
+    assert ("🔂 Review of commit" in review) is commit_review
+    assert reviewer._should_publish_review_no_suggestions(review) is published
 
 
 def test_prepare_pr_review_appends_complete_coverage_footer():

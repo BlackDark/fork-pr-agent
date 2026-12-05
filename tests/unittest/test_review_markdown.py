@@ -116,6 +116,74 @@ def test_heading_is_level_four_with_short_sha_and_commit_link():
     assert markdown.splitlines()[0] == f"#### PR Reviewer Guide · [`a71d2c0`]({COMMIT_URL})"
 
 
+def test_risk_level_moves_to_the_guide_when_no_verdict_alert_shows_it():
+    without_alert = _render({"risk_level": "high"})
+    with_alert = _render({"merge_recommendation": "needs_review", "risk_level": "high"})
+
+    assert "> [!" not in without_alert
+    assert "| ⚠️ **Risk** | High |" in without_alert
+    assert "Risk: High" in with_alert
+    assert "**Risk**" not in with_alert
+
+
+def test_merge_checks_count_each_result_and_list_every_check():
+    checks = [
+        {"name": "Tests", "passed": True, "detail": "covered"},
+        {"name": "Docs", "ignored": True, "detail": "n/a"},
+        {"name": "Secrets", "passed": False, "detail": "token | leaked"},
+        {"name": "Lint", "passed": True},
+        "not a check",
+        {"name": "", "passed": True},
+    ]
+
+    markdown = _render({"merge_recommendation_checks": checks})
+
+    assert "<details><summary>Merge checks: 2 passed · 1 ignored · 1 failed</summary>" in markdown
+    assert ("| Check | Result |\n|---|---|\n| ✅ Tests | covered |\n| ➖ Docs | n/a |\n"
+            "| ⚠️ Secrets | token \\| leaked |\n| ✅ Lint |  |\n") in markdown
+
+
+def test_merge_checks_summary_leaves_out_kinds_without_checks():
+    markdown = _render({"merge_recommendation_checks": [{"name": "Tests", "passed": True},
+                                                        {"name": "Secrets", "passed": False}]})
+
+    assert "<summary>Merge checks: 1 passed · 1 failed</summary>" in markdown
+    assert "ignored" not in markdown
+    assert "Merge checks" not in _render({"merge_recommendation_checks": ["not a check"]})
+
+
+def test_legacy_rows_pass_through_as_a_table_and_stay_out_of_the_guide():
+    review = {
+        "structural_reach": {"band": "High", "level": 2, "factors": [{"label": "Dependents", "value": "12 projects"}],
+                             "driver": "reach"},
+        "risk_checks": {"has_findings": True, "sensitive_paths": [{"file": "auth/token.py"}]},
+        "deterministic_risk": {"has_findings": True, "deleted_files": ["old/config.py"]},
+        "failure_modes": [{"what": "Cache never expires", "where": "cache.py", "trigger": "restart",
+                           "detected_by": "none", "covered_in_this_pr": False}],
+        "artifact_findings": [{"kind": "test_failure", "fact": "test_login fails",
+                               "evidence": "FAILED tests/test_login.py", "quoted": True}],
+        "estimated_effort_to_review_[1-5]": "2",
+    }
+
+    markdown = _render(review)
+    _, _, table = markdown.partition("<table>\n")
+    guide = markdown.partition("<summary>Reviewer guide</summary>")[2].partition("</details>")[0]
+
+    assert table.rstrip().endswith("</table>")
+    assert "<strong>Structural reach</strong>: <strong>High</strong><br>Dependents: 12 projects" in table
+    assert "<strong>Sensitive paths (1):</strong> <code>auth/token.py</code>" in table
+    assert "<strong>Deleted files (1):</strong> <code>old/config.py</code>" in table
+    assert "<strong>What:</strong> Cache never expires<br>" in table
+    assert "<strong>Test failure:</strong> test_login fails<br>" in table
+    assert "2 🔵🔵⚪⚪⚪" in guide
+    for name in ("Structural", "Risk checks", "Deterministic", "Failure", "Artifact"):
+        assert name not in guide
+
+
+def test_empty_legacy_rows_add_no_table():
+    assert "<table>" not in _render({"structural_reach": {}, "failure_modes": [], "artifact_findings": None})
+
+
 def test_resolved_section_is_absent_and_state_marker_still_parses():
     previous = reconcile_review_findings(
         None, [_finding("a.py", "Old", "old body")], allow_resolution=False, head_sha="head-1"

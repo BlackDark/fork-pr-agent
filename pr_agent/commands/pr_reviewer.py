@@ -2320,7 +2320,9 @@ class PRReviewer:
             self._review_state_result = attach_finding_urls(self._review_state_result, self._finding_thread_urls)
         if self._prepare_cancelled():
             return ""
-        issues = data['review'].get('key_issues_to_review')
+        self._compact_review = self._compact_layout_enabled()
+        rendered_data = complete_data if self._compact_review else data
+        issues = rendered_data['review'].get('key_issues_to_review')
         self._review_has_findings = isinstance(issues, list) and any(
             isinstance(issue, dict) and issue for issue in issues)
 
@@ -2336,7 +2338,6 @@ class PRReviewer:
                               f"{self.git_provider.incremental.first_new_commit_sha}"
             incremental_review_markdown_text = f"Starting from commit {last_commit_url}"
 
-        self._compact_review = self._compact_layout_enabled()
         if self._compact_review:
             context_line = (f"🔂 Review of commit {commit_review_markdown_text}" if commit_review_markdown_text
                             else incremental_review_markdown_text)

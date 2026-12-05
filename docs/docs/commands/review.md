@@ -145,7 +145,8 @@ for the authoritative default values.
     <td><b>show_reviewer_guide</b></td>
     <td>
       If set to true (default), the compact review comment has a collapsed Reviewer guide section with the effort,
-      priority files, relevant tests, security concerns and key issues. Set to false to leave it out.
+      priority files, relevant tests, security concerns and key issues, plus the risk level when the verdict alert
+      does not show it. Set to false to leave it out.
       Ignored when <code>compact_layout</code> is false.
     </td>
   </tr>
@@ -367,7 +368,8 @@ verdict alert, and collapsed sections for the open findings, the merge checks an
 ```
 
 The alert shows the merge recommendation (`Changes requested`, `Needs review`, or `No concerns found`) and the risk
-level, once. The findings table lists only open findings. A finding links to its inline thread when PR-Agent
+level, once. Without a merge recommendation there is no alert, and the risk level appears in the Reviewer guide
+instead. The findings table lists only open findings. A finding links to its inline thread when PR-Agent
 published it inline on GitHub or GitLab; otherwise it links to its line. Resolved findings are kept in the hidden
 state of the comment but not shown.
 
