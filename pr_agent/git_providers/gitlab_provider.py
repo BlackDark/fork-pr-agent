@@ -2267,10 +2267,12 @@ class GitLabProvider(GitProvider):
         """Resolve PR-Agent's open inline threads for findings the review marked as addressed.
 
         ``resolved`` holds the previous state's findings (``path``, ``line_start``, ``line_end``).
-        A thread matches by its opening note: PR-Agent's own, on the same file, anchored within
-        the finding's lines, and not resolved yet. A range is anchored on its last line or the
-        line after it, so the range is widened by one. Human replies do not block it, since the
-        review itself decided the finding is gone. Opt-in with gitlab.auto_resolve_fixed_inline_threads.
+        A thread matches by its opening note: PR-Agent's own, on the same file, and anchored within
+        the finding's lines. A range is anchored on its last line or the line after it, so the range
+        is widened by one. Human replies do not block it, since the review itself decided the finding
+        is gone. Returns the number of matching threads that are resolved afterwards, including the
+        ones an earlier sweep of this run already resolved. Opt-in with
+        gitlab.auto_resolve_fixed_inline_threads.
         """
         if not resolved or not _as_bool_setting(get_settings().get("GITLAB.AUTO_RESOLVE_FIXED_INLINE_THREADS", False)):
             return 0
@@ -2292,26 +2294,31 @@ class GitLabProvider(GitProvider):
         except (GitlabError, RequestException) as e:
             get_logger().warning(f"Failed to list discussions of merge request {self.id_mr}: {e}")
             return 0
-        count = 0
+        already_resolved = 0
+        newly_resolved = 0
         for discussion in discussions:
             notes = discussion.attributes.get('notes') or []
             opener = notes[0] if notes and isinstance(notes[0], dict) else None
-            if opener is None or opener.get('resolved') or opener.get('resolvable') is False:
+            if opener is None or opener.get('resolvable') is False:
                 continue
             author = opener.get('author') if isinstance(opener.get('author'), dict) else {}
             position = opener.get('position') if isinstance(opener.get('position'), dict) else {}
             if (author.get('id') != own_user_id or not is_agent_inline_comment(opener.get('body'))
                     or (position.get('new_path'), position.get('new_line')) not in wanted):
                 continue
+            if opener.get('resolved'):
+                already_resolved += 1
+                continue
             try:
                 discussion.resolved = True
                 discussion.save()
-                count += 1
+                newly_resolved += 1
             except (GitlabError, RequestException) as e:
                 get_logger().warning(f"Failed to resolve the thread of an addressed finding: {e}")
-        if count:
-            get_logger().info(f"Resolved {count} thread(s) of addressed findings on merge request {self.id_mr}")
-        return count
+        if newly_resolved:
+            get_logger().info(
+                f"Resolved {newly_resolved} thread(s) of addressed findings on merge request {self.id_mr}")
+        return already_resolved + newly_resolved
 
     def resolve_comment_thread(self, comment_id) -> bool:
         # Resolves by note id. /ask_line addresses threads by discussion id instead, so
@@ -2656,6 +2663,9 @@ class GitLabProvider(GitProvider):
             get_logger().warning(f"Could not list pending draft notes for MR {self.id_mr}: {e}")
         return bodies
 
+    def get_published_inline_comment_urls(self) -> dict[str, str]:
+        return dict(getattr(self, "_published_inline_comment_urls", {}))
+
     def _remember_published_inline_comment_body(self, body: str) -> None:
         recent = getattr(self, "_published_inline_comment_bodies", None)
         if recent is None:
@@ -2663,6 +2673,21 @@ class GitLabProvider(GitProvider):
             self._published_inline_comment_bodies = recent
         if body and body not in recent:
             recent.append(body)
+
+    def _remember_published_live_comment_url(self, body: str, discussion) -> None:
+        """Link a live discussion's first note as `#note_<id>` on the MR, the way GitLabNote.html_url does."""
+        try:
+            note_id = discussion.attributes["notes"][0]["id"]
+        except (AttributeError, KeyError, IndexError, TypeError):
+            return
+        web_url = getattr(self.mr, "web_url", None)
+        if note_id is None or not web_url:
+            return
+        urls = getattr(self, "_published_inline_comment_urls", None)
+        if urls is None:
+            urls = {}
+            self._published_inline_comment_urls = urls
+        urls[body] = f"{web_url}#note_{note_id}"
 
     @staticmethod
     def _suggestion_write_may_have_landed(error) -> bool:
@@ -2810,8 +2835,9 @@ class GitLabProvider(GitProvider):
                                             response_code=400)
                 self._code_suggestion_draft_queued = True
             else:
-                self.mr.discussions.create({'body': body, 'position': pos_obj})
+                discussion = self.mr.discussions.create({'body': body, 'position': pos_obj})
                 self._remember_published_inline_comment_body(body)
+                self._remember_published_live_comment_url(body, discussion)
             if store is not None:
                 store.add(body_fp)
                 store.add(code_fp)

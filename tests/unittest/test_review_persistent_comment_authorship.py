@@ -229,6 +229,7 @@ def _previous_persistent_review(body_text="previous review body"):
 async def test_github_app_auto_review_creates_the_persistent_review(monkeypatch, review_settings):
     """An automatic App command has no earlier comment to learn its login from."""
     review_settings.set("CONFIG.IS_AUTO_COMMAND", True)
+    review_settings.set("PR_REVIEWER.COMPACT_LAYOUT", False)
     provider = _github_provider(monkeypatch, "app", comments=[], bot_login="pr-agent[bot]")
     _wire_reviewer(monkeypatch, provider)
 

@@ -1456,8 +1456,9 @@ class GithubProvider(GitProvider):
                 comment["body"] = self._publishable_inline_body(comment["body"])
         try:
             # publish all comments in a single message
-            self.pr.create_review(commit=self.last_commit_id, event="COMMENT", comments=comments)
+            review = self.pr.create_review(commit=self.last_commit_id, event="COMMENT", comments=comments)
             self._remember_published_inline_comment_bodies(comments)
+            self._remember_published_inline_comment_urls(review, comments)
             # The whole batch posted; record its fingerprints so the rest of this
             # run dedups against them. Cross-run dedup relies on the markers in the
             # posted bodies, so comments the fallback below drops stay unrecorded
@@ -1734,8 +1735,9 @@ class GithubProvider(GitProvider):
 
         # publish as a group the verified comments
         if verified_comments:
-            self.pr.create_review(commit=self.last_commit_id, event="COMMENT", comments=verified_comments)
+            review = self.pr.create_review(commit=self.last_commit_id, event="COMMENT", comments=verified_comments)
             self._remember_published_inline_comment_bodies(verified_comments)
+            self._remember_published_inline_comment_urls(review, verified_comments)
             if fallback_fps:
                 store = get_inline_comment_store(self)
                 for comment in verified_comments:
@@ -2013,6 +2015,25 @@ class GithubProvider(GitProvider):
     def get_recent_inline_comment_bodies(self) -> list[str]:
         """Return inline review bodies published by this provider run."""
         return list(getattr(self, "_published_inline_comment_bodies", []))
+
+    def get_published_inline_comment_urls(self) -> dict[str, str]:
+        return dict(getattr(self, "_published_inline_comment_urls", {}))
+
+    def _remember_published_inline_comment_urls(self, review, comments: list[dict]) -> None:
+        """Look up the html_url of the comments a review batch posted; best effort, the line link is the fallback."""
+        try:
+            posted = {comment.body: comment.html_url for comment in self.pr.get_single_review_comments(review.id)}
+        except Exception as e:
+            get_logger().warning(f"Could not read the URLs of the posted review comments, error: {e}")
+            return
+        urls = getattr(self, "_published_inline_comment_urls", None)
+        if urls is None:
+            urls = {}
+            self._published_inline_comment_urls = urls
+        for comment in comments:
+            body = comment.get("body") if isinstance(comment, dict) else None
+            if body in posted:
+                urls[body] = posted[body]
 
     def _remember_published_inline_comment_bodies(self, comments: list[dict]) -> None:
         """Remember bodies after GitHub accepts an inline review batch."""

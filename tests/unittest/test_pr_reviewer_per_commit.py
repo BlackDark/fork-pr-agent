@@ -381,6 +381,7 @@ def _commit_reviewer(monkeypatch, prediction):
 @pytest.mark.asyncio
 async def test_per_commit_reviews_publish_labelled_incremental_comments_not_the_persistent_one(settings, monkeypatch):
     monkeypatch.setitem(get_settings().pr_reviewer, "inline_key_issues", True)
+    monkeypatch.setitem(get_settings().pr_reviewer, "compact_layout", False)
     reviewer = _commit_reviewer(monkeypatch, "review:\n  security_concerns: 'SQL injection: raw query'\n"
                                              "  key_issues_to_review:\n  - relevant_file: a.py\n    issue_header: Bug\n"
                                              "    issue_content: Broken\n    start_line: 1\n    end_line: 1\n")
@@ -867,6 +868,7 @@ async def test_a_forged_record_on_a_fresh_pr_neither_skips_a_commit_nor_forces_a
 
 @pytest.mark.asyncio
 async def test_changing_the_review_heading_does_not_review_the_commits_again(settings, monkeypatch):
+    monkeypatch.setitem(get_settings().pr_reviewer, "compact_layout", False)
     monkeypatch.setitem(get_settings().pr_reviewer, "review_heading", "Team Review")
     host = _Host([A, B])
     assert await host.run(monkeypatch) == _shas(A, B)

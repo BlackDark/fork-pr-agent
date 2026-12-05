@@ -701,6 +701,13 @@ class GitProvider(ABC):
         else:
             self.publish_comment(body)
 
+    def get_published_inline_comment_urls(self) -> dict[str, str]:
+        """Return the URL of each inline comment this run published, keyed by the body the provider posted.
+
+        Providers that cannot learn the URL of a posted comment leave it out; callers then link to the line.
+        """
+        return {}
+
     def publish_code_suggestions(self, code_suggestions: list) -> bool:
         """Publish code suggestions through provider-specific preparation and payload hooks."""
         post_parameters_list = []
@@ -1172,7 +1179,10 @@ class GitProvider(ABC):
         pass
 
     def resolve_threads_of_resolved_findings(self, resolved: list[dict]) -> int:
-        """Resolve inline threads of findings the review state marked as addressed; 0 when unsupported."""
+        """Resolve inline threads of findings the review state marked as addressed.
+
+        Returns how many of those threads are resolved afterwards, already resolved ones included; 0 when unsupported.
+        """
         return 0
 
     def supports_comment_editing(self) -> bool:

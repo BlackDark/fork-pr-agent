@@ -231,6 +231,7 @@ async def test_commands_through_diff_provider_mocked_llm(
 ):
     """Exercise command dispatch, prompt budgeting and final output with only the model stubbed."""
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setitem(get_settings().pr_reviewer, "compact_layout", False)
     calls = []
 
     class FakeAiHandler(BaseAiHandler):

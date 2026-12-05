@@ -134,6 +134,23 @@ for the authoritative default values.
     </td>
   </tr>
   <tr>
+    <td><b>compact_layout</b></td>
+    <td>
+      If set to true (default), the review comment uses the compact layout described in
+      <a href="#compact-review-comment">Compact review comment</a>. It needs a provider that renders GitHub-flavored
+      Markdown; other providers keep the previous layout. Set to false to restore the previous comment.
+    </td>
+  </tr>
+  <tr>
+    <td><b>show_reviewer_guide</b></td>
+    <td>
+      If set to true (default), the compact review comment has a collapsed Reviewer guide section with the effort,
+      priority files, relevant tests, security concerns and key issues, plus the risk level when the verdict alert
+      does not show it. Set to false to leave it out.
+      Ignored when <code>compact_layout</code> is false.
+    </td>
+  </tr>
+  <tr>
     <td><b>persistent_finding_state</b></td>
     <td>If set to true, PR-Agent persists structured review finding state across complete review runs, so findings can be resolved and reopened. Resolved findings retain the original Markdown formatting of their description. Incremental and partial reviews do not resolve absent findings. Default is true.</td>
 
@@ -328,6 +345,33 @@ You can enable\disable the `review` command to add specific labels to the PR:
 </table>
 
 </details>
+
+### Compact review comment
+
+With `compact_layout` (default), the persistent review comment is short: a heading with the reviewed commit, one
+verdict alert, and collapsed sections for the open findings, the merge checks and the reviewer guide.
+
+```markdown
+#### PR Reviewer Guide · [`a71d2c0`](<commit url>)
+
+> [!WARNING]
+> **Changes requested** · 2 open findings · Risk: Medium
+
+<details><summary>Open findings: 2 · 2 fixed by the last push</summary>
+
+| | Finding | Where |
+|---|---|---|
+| 🔴 | [SQL Injection](<thread url>) | `tools/changelog_stats.py:20` |
+| 🟠 | [Duplicate Data](<thread url>) | `tools/changelog_stats.py:16-21` |
+
+</details>
+```
+
+The alert shows the merge recommendation (`Changes requested`, `Needs review`, or `No concerns found`) and the risk
+level, once. Without a merge recommendation there is no alert, and the risk level appears in the Reviewer guide
+instead. The findings table lists only open findings. A finding links to its inline thread when PR-Agent
+published it inline on GitHub or GitLab; otherwise it links to its line. Resolved findings are kept in the hidden
+state of the comment but not shown.
 
 ## Usage Tips
 
