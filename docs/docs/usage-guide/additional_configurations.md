@@ -142,7 +142,7 @@ overridable by a repository or comment author.
 ## Writing style
 
 By default (`config.concise_output = true`), the `/review`, `/describe`, `/ask` and `/ask_line` prompts include a short
-writing-style instruction. It asks the model to lead with the point, use one idea per sentence, and avoid filler, in the
+writing-style instruction, and so do the prompts `/describe` uses when it splits a large PR into chunks. It asks the model to lead with the point, use one idea per sentence, and avoid filler, in the
 spirit of ASD-STE100 (Simplified Technical English). The instruction text lives in
 `pr_agent/settings/writing_style_prompts.toml`.
 
