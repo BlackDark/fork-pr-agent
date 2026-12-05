@@ -19,6 +19,7 @@ _STATE_SUFFIX = "-->"
 _REVIEW_HISTORY_ROWS = 10
 _ALERT_MARKER = "<!-- pr-agent-status-alert -->"
 _HISTORY_MARKER = "<!-- pr-agent-run-history -->"
+_EMPTY_CELL = "–"
 _ALERT_RE = re.compile(rf"\n\n{re.escape(_ALERT_MARKER)}(?:\n>[^\n]*)+")
 _HISTORY_RE = re.compile(rf"\n\n{re.escape(_HISTORY_MARKER)}\n<details>.*?\n</details>", re.DOTALL)
 _STATE_RE = re.compile(r"\n\n<!-- pr-agent-status-state:[A-Za-z0-9+/=]*-->")
@@ -89,7 +90,7 @@ def _valid_command(entry) -> bool:
         return False
     if any(not isinstance(entry.get(key, ""), str) for key in ("command", "at", "model")):
         return False
-    if not all(_valid_count(entry.get(key, 0)) for key in ("input", "output")):
+    if not all(_valid_count(entry.get(key, 0)) for key in ("input", "output", "calls")):
         return False
     return entry.get("cost") is None or money(entry["cost"]) is not None
 
@@ -119,8 +120,22 @@ def _total_cost_cell(totals: dict) -> str:
 
 
 def entry_cost_text(entry: dict) -> str:
+    """The row's cost; n/a when a call was not priced, and a dash when the command called no model."""
     cost = money(entry.get("cost"))
-    return format_cost(cost) if cost is not None else t("status_comment.cost_unknown")
+    if cost is None:
+        return t("status_comment.cost_unknown")
+    return _EMPTY_CELL if _made_no_calls(entry) else format_cost(cost)
+
+
+def entry_model_text(entry: dict) -> str:
+    return entry.get("model") or _EMPTY_CELL
+
+
+def _made_no_calls(entry: dict) -> bool:
+    if "calls" in entry:
+        return entry["calls"] == 0
+    # Entries written before `calls` was stored. A call without reported tokens leaves the cost unpriced.
+    return entry.get("input", 0) == 0 and entry.get("output", 0) == 0
 
 
 def render_running_alert(state: dict) -> str:
@@ -169,7 +184,7 @@ def _history_row(entry: dict, show_cost: bool) -> str:
     cells = [
         entry.get("at", "").removesuffix(" UTC"),
         f"`/{entry.get('command', '')}`",
-        entry.get("model", ""),
+        entry_model_text(entry),
         f"{entry.get('input', 0):,} / {entry.get('output', 0):,}",
     ]
     if show_cost:
