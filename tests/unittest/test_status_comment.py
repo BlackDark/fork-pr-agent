@@ -244,7 +244,57 @@ def test_state_written_before_costs_existed_still_renders_with_prices(monkeypatc
 
 @pytest.mark.parametrize("cost, text", [
     (Decimal(0), "$0.00"), (Decimal("0.01984"), "$0.02"), (Decimal("1.5"), "$1.50"),
-    (Decimal("0.000412"), "$0.0004"), (Decimal("0.0009999"), "$0.0010"),
+    (Decimal("0.000412"), "$0.0004"), (Decimal("0.0009999"), "$0.0010"), (Decimal("5E-7"), "$0.0000005"),
+    (Decimal("1E+1"), "$10.00"),
 ])
 def test_cost_formatting_keeps_one_significant_digit(cost, text):
     assert sc._format_cost(cost) == text
+
+
+def test_partly_priced_command_shows_n_a_but_adds_its_priced_part_to_the_lower_bound(monkeypatch):
+    monkeypatch.setitem(get_settings().config, "model_prices", PRICED)
+    provider = _Provider()
+
+    sc.update(provider, lambda s: sc.record_result(
+        s, "review", True, 200, 20, 2, "anthropic/claude-sonnet-5-5", partial_cost_usd=Decimal("0.0004")))
+
+    [body] = _status_bodies(provider)
+    assert "| n/a |" in body
+    assert "· ≥ $0.0004" in body
+
+
+def test_status_result_of_a_command_with_one_unpriced_call_keeps_the_priced_call_in_the_total(monkeypatch):
+    from pr_agent.agent.pr_agent import _record_status_result
+    from pr_agent.algo.run_details import init_run_details, record_ai_call
+
+    monkeypatch.setitem(get_settings().config, "model_prices", PRICED)
+    init_run_details()
+    record_ai_call({"prompt_tokens": 100, "completion_tokens": 0}, model="anthropic/claude-sonnet-5-5")
+    record_ai_call({"prompt_tokens": 100, "completion_tokens": 0}, model="openai/unknown")
+    provider = _Provider()
+
+    _record_status_result(provider, "review")
+
+    [body] = _status_bodies(provider)
+    assert "| n/a |" in body
+    assert "· ≥ $0.0002" in body
+
+
+@pytest.mark.parametrize("prices", ['{"anthropic/claude-sonnet-5-5": {"input": 2, "output": 10}}', 5, True])
+def test_price_table_that_is_not_a_table_shows_no_cost_and_warns(monkeypatch, prices):
+    monkeypatch.setitem(get_settings().config, "model_prices", prices)
+    logger = MagicMock()
+    monkeypatch.setattr(sc, "get_logger", lambda: logger)
+
+    body = sc.render(sc.record_result(sc.parse_state(""), "review", True, 100, 10, 1, "m", cost_usd=Decimal(1)))
+
+    assert "$" not in body
+    assert "Cost" not in body
+    logger.warning.assert_called_once()
+
+
+def test_state_with_a_negative_total_cost_is_rejected():
+    state = sc.record_result(sc.parse_state(""), "review", True, 100, 10, 1, "m", cost_usd=Decimal(1))
+    state["totals"]["cost"] = "-10"
+
+    assert sc.parse_state(sc._encode_state(state)) == sc.parse_state("")

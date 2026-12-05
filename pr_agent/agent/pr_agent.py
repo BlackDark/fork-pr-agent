@@ -225,8 +225,8 @@ _STATUS_TRACKED_COMMANDS = frozenset({
 
 def _record_status_result(git_provider, action: str) -> None:
     details = get_run_details()
-    # A command with any unpriced call shows no cost, so its row reads "n/a".
-    cost_usd = details.table_cost_usd if getattr(details, "table_cost_complete", False) else None
+    known_cost = getattr(details, "table_cost_usd", None)
+    cost_usd = known_cost if getattr(details, "table_cost_complete", False) else None
     status_comment.update(git_provider, lambda state: status_comment.record_result(
         state, action, ok=not command_failed(),
         input_tokens=getattr(details, "prompt_tokens", 0),
@@ -234,6 +234,7 @@ def _record_status_result(git_provider, action: str) -> None:
         calls=getattr(details, "num_ai_calls", 0),
         model=getattr(details, "model_used", None),
         cost_usd=cost_usd,
+        partial_cost_usd=known_cost,
     ))
 
 

@@ -114,3 +114,59 @@ def test_empty_price_table_prices_nothing(monkeypatch):
     details = get_run_details()
     assert details.table_cost_usd == Decimal(0)
     assert details.table_cost_complete is False
+
+
+def test_cache_reads_without_a_cache_price_use_the_tiered_input_rate():
+    prices = {"m": {"input": 0.10, "output": 0.50, "above_tokens": 100000, "input_above": 0.50}}
+
+    assert price_call("m", 120000, 0, 100000, prices) == Decimal("0.06")
+
+
+def test_explicit_cache_price_without_an_above_rate_keeps_its_base_value_above_the_tier():
+    prices = {"m": {"input": 0.10, "output": 0.50, "cache_read": 0.01, "above_tokens": 100000, "input_above": 0.50}}
+
+    assert price_call("m", 120000, 0, 100000, prices) == Decimal("0.01") + Decimal("0.001")
+
+
+def test_prompt_exactly_at_the_threshold_uses_base_rates():
+    assert price_call("anthropic/claude-haiku-5-5", 100000, 0, 0, PRICES) == Decimal("0.01")
+
+
+def test_zero_rates_price_a_call_at_zero():
+    assert price_call("m", 1000, 1000, 0, {"m": {"input": 0, "output": 0}}) == Decimal(0)
+
+
+@pytest.mark.parametrize("rate", [-1, "-0.5", "NaN", "inf", float("nan"), float("inf")])
+def test_negative_or_non_finite_rate_has_no_price(rate):
+    assert price_call("m", 10, 10, 0, {"m": {"input": rate, "output": 1}}) is None
+    assert price_call("m", 10, 10, 0, {"m": {"input": 1, "output": 1, "cache_read": rate}}) is None
+
+
+def test_negative_token_counts_count_as_zero():
+    prices = {"m": {"input": 1, "output": 1, "cache_read": 1}}
+
+    assert price_call("m", -100, -100, -100, prices) == Decimal(0)
+    assert price_call("m", 1000, -5, 0, prices) == Decimal("0.001")
+
+
+def test_cache_reads_beyond_the_prompt_are_capped_at_the_prompt():
+    assert price_call("anthropic/claude-sonnet-5-5", 1000, 0, 5000, PRICES) == Decimal("0.0001")
+
+
+@pytest.mark.parametrize("above_tokens", ["lots", -1, True, "NaN"])
+def test_malformed_tier_threshold_has_no_price(above_tokens):
+    prices = {"m": {"input": 1, "output": 1, "above_tokens": above_tokens, "input_above": 2}}
+
+    assert price_call("m", 10, 10, 0, prices) is None
+
+
+@pytest.mark.parametrize("usage", [{}, {"total_tokens": 100}, {"prompt_tokens": 0, "completion_tokens": 0}])
+def test_usage_without_token_counts_cannot_be_priced(monkeypatch, usage):
+    monkeypatch.setitem(get_settings().config, "model_prices", PRICES)
+    init_run_details()
+
+    record_ai_call(usage, model="anthropic/claude-sonnet-5-5")
+
+    details = get_run_details()
+    assert details.table_cost_complete is False
+    assert details.table_cost_usd == Decimal(0)

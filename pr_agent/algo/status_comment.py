@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import json
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
@@ -75,7 +76,7 @@ def _money(value) -> Decimal | None:
         amount = Decimal(value)
     except InvalidOperation:
         return None
-    return amount if amount.is_finite() else None
+    return amount if amount.is_finite() and amount >= 0 else None
 
 
 def _format_cost(cost: Decimal) -> str:
@@ -83,11 +84,16 @@ def _format_cost(cost: Decimal) -> str:
     if cost <= 0:
         return "$0.00"
     places = max(2, -cost.adjusted())
-    return f"${cost.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)}"
+    return f"${cost.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP):f}"
 
 
 def _price_table_configured() -> bool:
-    return bool(get_settings().get("config.model_prices", {}))
+    prices = get_settings().get("config.model_prices", {})
+    if isinstance(prices, Mapping):
+        return bool(prices)
+    if prices is not None:
+        get_logger().warning(f"config.model_prices must be a table, got {type(prices).__name__}; showing no cost")
+    return False
 
 
 def _encode_state(state: dict) -> str:
@@ -105,25 +111,29 @@ def mark_running(state: dict, command: str) -> dict:
     return state
 
 
-def _add_cost(state: dict, cost_usd: Decimal | None) -> None:
+def _add_cost(state: dict, cost_usd: Decimal | None, partial_cost_usd: Decimal | None) -> None:
     totals = state["totals"]
     # A total starts out complete only when no earlier command lacks a cost, since those cannot be priced now.
     totals.setdefault("cost", "0")
     totals.setdefault("cost_complete", not state["commands"])
     if cost_usd is None:
         totals["cost_complete"] = False
-    else:
-        totals["cost"] = str(_money(totals["cost"]) + cost_usd)
+    known_cost = cost_usd if cost_usd is not None else partial_cost_usd
+    if known_cost is not None:
+        totals["cost"] = str(_money(totals["cost"]) + known_cost)
 
 
 def record_result(state: dict, command: str, ok: bool, input_tokens: int, output_tokens: int, calls: int,
-                  model: str | None, cost_usd: Decimal | None = None) -> dict:
+                  model: str | None, cost_usd: Decimal | None = None,
+                  partial_cost_usd: Decimal | None = None) -> dict:
+    """Append one command's result. ``cost_usd`` is None when a call of the command was not priced; the row then
+    shows n/a, and ``partial_cost_usd``, the priced part, still adds to the total as a lower bound."""
     state["running"] = None
     totals = state["totals"]
     totals["input"] += max(int(input_tokens or 0), 0)
     totals["output"] += max(int(output_tokens or 0), 0)
     totals["calls"] += max(int(calls or 0), 0)
-    _add_cost(state, cost_usd)
+    _add_cost(state, cost_usd, partial_cost_usd)
     state["commands"].append({
         "command": command, "ok": bool(ok), "at": _now(),
         "input": int(input_tokens or 0), "output": int(output_tokens or 0), "model": model or "",

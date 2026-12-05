@@ -1,11 +1,13 @@
 import importlib
 import sys
+from decimal import Decimal
 from types import ModuleType, SimpleNamespace
 
 import pytest
 
 import pr_agent.algo.ai_handlers.openai_ai_handler as openai_handler
 from pr_agent.algo.run_details import get_run_details, init_run_details
+from pr_agent.config_loader import get_settings
 
 
 class _FakeSettings:
@@ -52,6 +54,7 @@ async def test_openai_handler_records_successful_call_with_usage(monkeypatch):
             self.chat = SimpleNamespace(completions=_FakeCompletions())
 
     monkeypatch.setattr(openai_handler, "AsyncOpenAI", _FakeClient)
+    monkeypatch.setitem(get_settings().config, "model_prices", {"gpt-test": {"input": 1, "output": 2}})
 
     init_run_details()
     handler = openai_handler.OpenAIHandler()
@@ -64,6 +67,8 @@ async def test_openai_handler_records_successful_call_with_usage(monkeypatch):
     assert details.prompt_tokens == 10
     assert details.completion_tokens == 2
     assert details.total_tokens == 12
+    assert details.table_cost_usd == Decimal("0.000014")
+    assert details.table_cost_complete is True
 
 
 @pytest.mark.asyncio

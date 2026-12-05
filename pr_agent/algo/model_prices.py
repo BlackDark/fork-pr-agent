@@ -29,27 +29,24 @@ def _find_entry(model: str, prices: Mapping) -> Mapping | None:
 
 
 def _tier_rates(entry: Mapping, tier_above: bool) -> dict[str, Decimal] | None:
-    """Rates in USD per million tokens. A tier rate missing from the entry keeps the base rate."""
+    """Rates in USD per million tokens. A tier rate missing from the entry keeps the base rate.
+
+    Without any ``cache_read`` price, cache reads are billed at the input rate of the call's tier.
+    """
     rates = {}
     for name in ("input", "output", "cache_read"):
         base = _as_rate(entry.get(name))
         if name in entry and base is None:
             return None
-        rates[name] = base
-    if rates["input"] is None or rates["output"] is None:
+        above = entry.get(f"{name}_above")
+        above_rate = _as_rate(above)
+        if above is not None and above_rate is None:
+            return None
+        rates[name] = above_rate if tier_above and above_rate is not None else base
+    if "input" not in entry or "output" not in entry:
         return None
     if rates["cache_read"] is None:
-        # Without a cache_read price, cache reads are billed at the input rate.
         rates["cache_read"] = rates["input"]
-    for name in list(rates):
-        above = entry.get(f"{name}_above")
-        if above is None:
-            continue
-        above_rate = _as_rate(above)
-        if above_rate is None:
-            return None
-        if tier_above:
-            rates[name] = above_rate
     return rates
 
 

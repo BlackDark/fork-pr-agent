@@ -320,7 +320,7 @@ the separate "Persistent review updated" note. The comment needs a provider that
 
 ### Cost estimate
 
-Set `model_prices` in the Host configuration to add an estimated USD cost to the status comment. Repository settings and comment arguments cannot set it. Each key is a model name as PR-Agent sends it (`config.model`, `fallback_models`, `model_weak`). A key without a provider prefix also matches a name with one. Each price is USD per million tokens. Each AI call is priced on its own, so an `above_tokens` tier applies to the calls whose prompt is larger than that size. Cache reads are billed at `cache_read`, and the rest of the prompt at `input`. Cache-read tokens are part of `prompt_tokens`. A command with a call whose model has no entry shows `n/a`, and the merge request total then starts with `≥`. With `model_prices` empty, the comment shows no cost. These are estimates, not invoices.
+Set `model_prices` in the Host configuration to add an estimated USD cost to the status comment. Repository settings and comment arguments cannot set it. Each key is a model name as PR-Agent sends it (`config.model`, `fallback_models`, `model_weak`). A key without a provider prefix also matches a name with one. Each price is USD per million tokens. Each AI call is priced on its own, so an `above_tokens` tier applies to the calls whose prompt is larger than that size. Cache reads are billed at `cache_read`, and the rest of the prompt at `input`. Without `cache_read`, cache reads are billed at the `input` rate of the call's tier. Cache-read tokens are part of `prompt_tokens`. A command with a call that cannot be priced (no entry for its model, or no token usage reported) shows `n/a`. The merge request total still adds that command's priced calls and then starts with `≥`. With `model_prices` empty, the comment shows no cost. These are estimates, not invoices.
 
 Example, with Anthropic's list prices from [the pricing page](https://platform.claude.com/docs/en/about-claude/pricing):
 
@@ -343,6 +343,12 @@ cache_read = 0.10
 input = 4.0
 output = 20.0
 cache_read = 0.20
+```
+
+To set the table through an environment variable, write the value as a TOML inline table, because the variable is parsed as TOML. A JSON object is read as plain text, so it is ignored with a warning in the log:
+
+```bash
+CONFIG__MODEL_PRICES='{ "anthropic/claude-sonnet-5-5" = { input = 2.0, output = 10.0, cache_read = 0.10 } }'
 ```
 
 ## Talk to PR-Agent on GitLab without slash commands

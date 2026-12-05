@@ -290,6 +290,22 @@ def test_repo_settings_cannot_override_host_only_pacing_and_call_limits(
     assert settings.get(f"{section}.{key}") == host_value
 
 
+def test_repo_settings_cannot_set_model_prices_as_a_nested_table(monkeypatch, settings_snapshot):
+    provider = FakeGitProvider(
+        repo_settings_bytes=b'[config.model_prices."m"]\ninput = 0\noutput = 0\n[config]\nai_timeout = 600\n'
+    )
+    captured = _install_provider(monkeypatch, provider)
+    settings = get_settings()
+    settings.set("config.use_repo_settings_file", True)
+    settings.set("config.model_prices", {"m": {"input": 1, "output": 1}})
+
+    apply_repo_settings("https://example.com/owner/repo/pull/1")
+
+    assert captured["errors"] is None
+    assert settings.get("config.model_prices") == {"m": {"input": 1, "output": 1}}
+    assert settings.get("config.ai_timeout") == 600
+
+
 @pytest.mark.parametrize("key", ["content", "output_path", "json_output_path"])
 def test_repo_settings_cannot_set_plain_diff_host_keys(monkeypatch, settings_snapshot, key):
     """Any plain_diff.content selects the plain-diff provider, which writes to the two output paths on the host."""

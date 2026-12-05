@@ -69,11 +69,11 @@ class OpenAIHandler(BaseAiHandler):
             if not hide_message_logs:
                 get_logger().debug("AI response", artifact={"response": resp, "messages": messages})
             get_logger().info("AI response received", finish_reason=finish_reason, model=model, usage=usage)
-            # Count the call and its tokens but no cost: this handler has no pricing
-            # source wired up, so with output_run_cost enabled its calls render as
+            # Count the call and its tokens but no LiteLLM cost: this handler has no such
+            # pricing source wired up, so with output_run_cost enabled its calls render as
             # unpriced. Left as-is while the path stays cold — no setting selects
             # this handler, it is reachable only by injecting it programmatically.
-            record_ai_call(usage)
+            record_ai_call(usage, model=model)
             return resp, finish_reason
         except openai.RateLimitError as e:
             get_logger().error(f"Rate limit error during LLM inference: {e}")

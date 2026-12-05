@@ -225,8 +225,14 @@ def _as_decimal_cost(cost_usd) -> Decimal | None:
     return cost
 
 
+def _has_token_counts(usage) -> bool:
+    return usage is not None and (
+        _read_token_field(usage, "prompt_tokens") > 0 or _read_token_field(usage, "completion_tokens") > 0
+    )
+
+
 def _add_table_cost(details: RunDetails, usage, model: str | None) -> None:
-    if usage is None:
+    if not _has_token_counts(usage):
         details.table_cost_complete = False
         return
     price = price_call(
