@@ -1050,6 +1050,7 @@ class TestExtraInstructionsPromptRendering:
         variables = {
             "extra_instructions": get_settings().pr_questions.extra_instructions,
             "skills_context": "",
+            "writing_style": "",
         }
         system_prompt = _render_jinja_template(get_settings().pr_questions_prompt.system, variables)
         assert "Do not answer questions that ask to rate PR quality." in system_prompt
@@ -1060,6 +1061,7 @@ class TestExtraInstructionsPromptRendering:
         variables = {
             "extra_instructions": get_settings().pr_questions.extra_instructions,
             "skills_context": "",
+            "writing_style": "",
         }
         system_prompt = _render_jinja_template(get_settings().pr_questions_prompt.system, variables)
         assert "Extra instructions from the user" not in system_prompt
@@ -1072,6 +1074,7 @@ class TestExtraInstructionsPromptRendering:
         variables = {
             "extra_instructions": get_settings().pr_questions.extra_instructions,
             "skills_context": "",
+            "writing_style": "",
         }
         system_prompt = _render_jinja_template(get_settings().pr_line_questions_prompt.system, variables)
         assert "Do not answer questions that ask to rate PR quality." in system_prompt

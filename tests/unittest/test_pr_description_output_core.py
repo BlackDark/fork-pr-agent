@@ -1592,6 +1592,7 @@ class TestDescriptionPromptGating:
         "extra_instructions": "",
         "artifact_context": None,
         "skills_context": "",
+        "writing_style": "",
         "repo_context": "",
         "commit_messages_str": "",
         "enable_custom_labels": False,

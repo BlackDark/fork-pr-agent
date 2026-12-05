@@ -1,3 +1,4 @@
+from pr_agent.config_loader import get_settings
 from pr_agent.log import get_logger
 
 
@@ -18,6 +19,14 @@ def _as_bool_setting(value, default: bool = False, *, setting_name: str | None =
             f"Unrecognized boolean value for {setting_name}: {value!r}; using default {default}"
         )
     return default
+
+
+def get_writing_style_context() -> str:
+    """Return the writing-style prompt block, or an empty string when concise_output is off."""
+    settings = get_settings()
+    if not _as_bool_setting(settings.config.get("concise_output", True), True, setting_name="config.concise_output"):
+        return ""
+    return settings.writing_style.text
 
 
 def _as_ssl_verify_setting(value, default=True):

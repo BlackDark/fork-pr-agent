@@ -104,7 +104,7 @@ from pr_agent.algo.run_output import (
     show_custom_comment_footer,
     show_relevant_configurations,
 )
-from pr_agent.algo.setting_utils import _as_bool_setting
+from pr_agent.algo.setting_utils import _as_bool_setting, get_writing_style_context
 from pr_agent.algo.skills_loader import get_skills_context
 from pr_agent.algo.structural_reach import build_structural_reach
 from pr_agent.algo.suggestion_checks import (
@@ -473,6 +473,7 @@ class PRReviewer:
             "related_tickets_omitted": 0,
             'duplicate_prompt_examples': get_settings().config.get('duplicate_prompt_examples', False),
             "date": datetime.datetime.now().strftime('%Y-%m-%d'),
+            "writing_style": get_writing_style_context(),
         }
 
     @staticmethod

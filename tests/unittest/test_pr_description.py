@@ -60,6 +60,7 @@ def _make_large_pr_instance(diff_files=None):
         "extra_instructions": "",
         "artifact_context": None,
         "skills_context": "",
+        "writing_style": "",
         "repo_context": "",
         "commit_messages_str": "feat: initial",
         "enable_custom_labels": False,

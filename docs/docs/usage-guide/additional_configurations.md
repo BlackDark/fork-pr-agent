@@ -139,6 +139,17 @@ host-only: repository settings, namespace settings repositories, per-directory s
 `extra_instructions` retains its existing behavior; use `system_instructions` when a rule must not be
 overridable by a repository or comment author.
 
+## Writing style
+
+By default (`config.concise_output = true`), the `/review`, `/describe`, `/ask` and `/ask_line` prompts include a short
+writing-style instruction. It asks the model to lead with the point, use one idea per sentence, and avoid filler, in the
+spirit of ASD-STE100 (Simplified Technical English). The instruction text lives in
+`pr_agent/settings/writing_style_prompts.toml`.
+
+Repository settings can set `concise_output = false` in `[config]` to restore the previous prompt wording. Command
+arguments such as `/ask --config.concise_output=false` are rejected; only the host or repository settings can change it.
+The `[writing_style]` section is host-only: repository settings and command arguments cannot change its text.
+
 ## Custom comment footer
 
 `extra_instructions` and `system_instructions` guide the model; they do not insert fixed text. To add the same

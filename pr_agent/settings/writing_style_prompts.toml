@@ -1,0 +1,8 @@
+[writing_style]
+text="""Writing style (Simplified Technical English):
+- Lead with the point. No intro, no summary of what you will say, no closing remarks.
+- One idea per sentence. Sentences of at most 20 words. Active voice.
+- Use simple, specific words. No filler ("it is worth noting", "overall", "in summary") and no praise.
+- State facts and the concrete trigger. Do not speculate beyond the code shown.
+- Prefer a short list over a paragraph when there are several items.
+"""

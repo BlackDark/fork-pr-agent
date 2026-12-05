@@ -113,6 +113,7 @@ See [Configuration options](../usage-guide/configuration_options.md#global-confi
 | `model_prices` | {} | host-only table: USD per 1M tokens by model name; empty or not a table hides cost. See [docs](additional_configurations.md#cost-estimate) |
 | `large_patch_policy` | "clip" | "clip" (default) or "skip"; a missing value is treated as "clip" |
 | `duplicate_prompt_examples` | false |  |
+| `concise_output` | true | true adds a writing-style block to /review, /describe, /ask and /ask_line prompts; false omits it. See [docs](additional_configurations.md#writing-style) |
 | `persistent_inline_comments` | false | Enable persistent inline comments (issue #2037) to fingerprint each inline comment and embed a provider-compatible marker, then skip re-posting suggestions already present on the PR/MR across runs. |
 
 **seed**

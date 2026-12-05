@@ -113,6 +113,7 @@ async def test_ask_line_keeps_final_prompt_within_budget_after_loading_history(
         "is_azure_devops": False,
         "extra_instructions": "",
         "skills_context": "",
+        "writing_style": "",
     }
 
     try:
@@ -210,6 +211,7 @@ async def test_ask_line_uses_attempted_model_for_non_gpt_prompt_budget(monkeypat
         "is_azure_devops": False,
         "extra_instructions": "",
         "skills_context": "",
+        "writing_style": "",
     }
 
     counter_calls = []
