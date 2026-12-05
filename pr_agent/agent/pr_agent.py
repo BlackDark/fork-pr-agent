@@ -26,7 +26,7 @@ from pr_agent.algo.comment_identity import (
 )
 from pr_agent.algo.i18n import t
 from pr_agent.algo.run_details import command_failed, get_run_details, init_run_details
-from pr_agent.algo.setting_utils import _as_bool_setting
+from pr_agent.algo.setting_utils import _as_bool_setting, hide_outdated_comments_enabled
 from pr_agent.algo.utils import _fix_key_value, update_settings_from_args
 from pr_agent.commands.pr_description import PRDescription
 from pr_agent.commands.pr_questions import PRQuestions
@@ -240,12 +240,10 @@ def _record_status_result(git_provider, action: str) -> None:
     ))
 
 
-def _hide_outdated_comments(command, action: str) -> None:
+def _hide_outdated_comments(command) -> None:
     """Hide the PR-Agent notices and status comments that this successful command made outdated. Never raises."""
-    settings = get_settings()
-    if not (_as_bool_setting(settings.config.get("publish_output", True), default=True)
-            and _as_bool_setting(settings.config.get("hide_outdated_comments", True), default=True,
-                                 setting_name="config.hide_outdated_comments")):
+    if not (_as_bool_setting(get_settings().config.get("publish_output", True), default=True)
+            and hide_outdated_comments_enabled()):
         return
     git_provider = getattr(command, "git_provider", None)
     if git_provider is None:
@@ -256,8 +254,7 @@ def _hide_outdated_comments(command, action: str) -> None:
         PRCommandNoticeIdentity.AUTO_SKIP.value,
     ]
     retired = []
-    if command2class[action] is PRReviewer:
-        # A completed review settles the failure and skip notices.
+    if getattr(command, "failure_notices_settled", False) is True:
         retired += [PRCommandNoticeIdentity.REVIEW_FAILURE.value, PRCommandNoticeIdentity.AUTO_SKIP.value]
     try:
         if status_comment.status_mode(git_provider) == "review":
@@ -607,7 +604,7 @@ class PRAgent:
                     span.set_attribute("error.type", "command_execution_failed")
                 else:
                     span.set_status(StatusCode.OK)
-                    await asyncio.to_thread(_hide_outdated_comments, command, action)
+                    await asyncio.to_thread(_hide_outdated_comments, command)
                 return True
         finally:
             if language_overridden:

@@ -384,9 +384,10 @@ hide_outdated_comments = true
 ```
 
 After a command succeeds, PR-Agent hides the comments of its own that a newer result made outdated: failure notices and
-skip notices that a successful `/review` settles, older copies of a notice, and the standalone status comment when the
-status lives in the review comment. GitHub minimizes them as outdated. GitLab cannot minimize a note, so PR-Agent
-rewrites it as a collapsed "Outdated PR-Agent notice" block that keeps its identity line, and it skips notes already
+skip notices once a `/review` covers the whole PR (no failed chunks and, in per commit review, no commit left
+unreviewed), older copies of a notice, and the standalone status comment when the status lives in the review comment.
+GitHub minimizes them as outdated. GitLab cannot minimize a note, so PR-Agent rewrites it as a collapsed
+"Outdated PR-Agent notice" block that keeps its identity line, and it skips notes already
 collapsed. The persistent review, descriptions, code suggestions, comments by other users, and comments PR-Agent cannot
 verify as its own stay as they are. Set the key in the repository's `.pr_agent.toml` or in the host configuration; a
 comment argument cannot change it. Other providers ignore it.

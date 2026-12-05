@@ -51,6 +51,7 @@ from ..algo.inline_comment_dedup import (
 from ..algo.language_handler import is_valid_file
 from ..algo.mentions import neutralize_github_mentions
 from ..algo.review_finding_state import split_review_state_marker
+from ..algo.setting_utils import hide_outdated_comments_enabled
 from ..algo.token_budget import clip_tokens
 from ..algo.types import EDIT_TYPE
 from ..algo.utils import (
@@ -1565,20 +1566,20 @@ class GithubProvider(GitProvider):
     def hide_outdated_agent_comments(self, identities: list[str], keep_ids: set, *,
                                      retired_identities: Iterable[str] = ()) -> int:
         try:
-            outdated = [comment for comment, _ in self._outdated_agent_comments(identities, keep_ids,
-                                                                                 retired_identities)]
-            if not outdated:
+            outdated = self._outdated_agent_comments(identities, keep_ids, retired_identities)
+            node_ids = [node_id for comment, _ in outdated if (node_id := getattr(comment, "node_id", None))]
+            if not node_ids:
                 return 0
-            minimized = self._minimized_comment_node_ids([comment.node_id for comment in outdated])
+            minimized = self._minimized_comment_node_ids(node_ids)
         except Exception as e:
             get_logger().warning(f"Failed to read which outdated PR-Agent comments are minimized, error: {e}")
             return 0
         hidden = 0
-        for comment in outdated:
-            if comment.node_id in minimized:
+        for node_id in node_ids:
+            if node_id in minimized:
                 continue
             try:
-                self._minimize_outdated_comment(comment.node_id)
+                self._minimize_outdated_comment(node_id)
             except Exception as e:
                 get_logger().warning(f"Failed to hide an outdated PR-Agent comment, error: {e}")
                 continue
@@ -1981,7 +1982,7 @@ class GithubProvider(GitProvider):
         except RequestException as e:
             get_logger().exception("Failed to edit github comment", artifact={"error": e})
             return False
-        if comment_matches_any_identity(body, _HIDEABLE_NOTICE_IDENTITIES):
+        if comment_matches_any_identity(body, _HIDEABLE_NOTICE_IDENTITIES) and hide_outdated_comments_enabled():
             self._unminimize_comment(getattr(comment, "node_id", None))
 
     def _unminimize_comment(self, node_id: str | None) -> None:

@@ -1243,13 +1243,15 @@ class GitProvider(ABC):
     def _outdated_agent_comments(self, identities: Iterable[str], keep_ids: set,
                                  retired_identities: Iterable[str]) -> list[tuple[Any, str]]:
         """Return (comment, identity) pairs to hide, newest first, skipping comments whose author is unverified."""
-        wanted = tuple(dict.fromkeys(identities))
-        retired = frozenset(retired_identities)
+        retired = tuple(retired_identities)
+        wanted = tuple(dict.fromkeys([*identities, *retired]))
         seen = set()
         selected = []
         for comment in self.get_issue_comments_newest_first():
             body = GitProvider._get_comment_body(comment)
-            identity = next((candidate for candidate in wanted if comment_matches_identity(body, candidate)), None)
+            identity = next((candidate for candidate in wanted
+                             if comment_matches_identity(body, candidate)
+                             and not comment_carries_other_identity(body, candidate)), None)
             if identity is None:
                 continue
             try:

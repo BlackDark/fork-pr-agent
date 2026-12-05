@@ -21,6 +21,11 @@ def _as_bool_setting(value, default: bool = False, *, setting_name: str | None =
     return default
 
 
+def hide_outdated_comments_enabled() -> bool:
+    return _as_bool_setting(get_settings().config.get("hide_outdated_comments", True), default=True,
+                            setting_name="config.hide_outdated_comments")
+
+
 def get_writing_style_context() -> str:
     """Return the writing-style prompt block, or an empty string when concise_output is off."""
     settings = get_settings()

@@ -1,15 +1,19 @@
 """Outdated PR-Agent comments are hidden after a newer result, and nothing else is touched."""
 
+import copy
 import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from starlette_context import request_cycle_context
 
 from pr_agent.agent import pr_agent as pr_agent_module
 from pr_agent.algo.comment_identity import PRCommandNoticeIdentity, PRReviewIdentity, PRStatusIdentity
+from pr_agent.algo.run_details import record_command_failure
 from pr_agent.commands.pr_reviewer import PRReviewer
 from pr_agent.config_loader import get_settings
+from pr_agent.git_providers.git_provider import GitProvider
 from pr_agent.git_providers.github_provider import GithubProvider
 from pr_agent.git_providers.gitlab_provider import GitLabProvider
 from tests.unittest._settings_helpers import restore_settings, snapshot_settings
@@ -147,6 +151,70 @@ def test_github_comments_whose_author_cannot_be_verified_are_skipped():
     assert _minimized_ids(post) == ["new"]
 
 
+def test_github_retired_identity_alone_hides_every_comment_of_it():
+    comments = [
+        _comment(2, f"{FAILURE}\n\nnew", node_id="new"),
+        _comment(1, f"{FAILURE}\n\nold", node_id="old"),
+    ]
+    provider = _github_provider(comments)
+    post = _graphql_double()
+    provider._post_graphql = post
+
+    assert provider.hide_outdated_agent_comments([], set(), retired_identities=[FAILURE]) == 2
+    assert _minimized_ids(post) == ["new", "old"]
+
+
+@pytest.mark.parametrize("candidate", [FAILURE, STATUS])
+def test_github_leaves_comments_that_carry_another_identity_alone(candidate):
+    comments = [
+        _comment(2, f"## PR Reviewer Guide\n\n{PRReviewIdentity.REGULAR.value}\n\n{candidate}\n\nquoted",
+                 node_id="persistent-review"),
+        _comment(1, f"{candidate}\n\nnotice", node_id="notice"),
+    ]
+    provider = _github_provider(comments)
+    post = _graphql_double()
+    provider._post_graphql = post
+
+    assert provider.hide_outdated_agent_comments([candidate], set(), retired_identities=[candidate]) == 1
+    assert _minimized_ids(post) == ["notice"]
+
+
+def test_github_skips_comments_without_a_node_id():
+    comments = [
+        _comment(3, f"{FAILURE}\n\nnew", node_id="new"),
+        _comment(2, f"{FAILURE}\n\nno node id"),
+        _comment(1, f"{FAILURE}\n\nold", node_id="old"),
+    ]
+    comments[1].node_id = None
+    del comments[0].node_id
+    provider = _github_provider(comments)
+    post = _graphql_double()
+    provider._post_graphql = post
+
+    assert provider.hide_outdated_agent_comments([FAILURE], set(), retired_identities=[FAILURE]) == 1
+    assert post.calls[0] == {"ids": ["old"]}
+    assert _minimized_ids(post) == ["old"]
+
+
+def test_github_reads_the_minimized_state_in_batches_of_one_hundred():
+    comments = [_comment(index, f"{FAILURE}\n\nnotice {index}", node_id=f"n{index}") for index in range(205, 0, -1)]
+    provider = _github_provider(comments)
+    post = _graphql_double(minimized={"n1"})
+    provider._post_graphql = post
+
+    assert provider.hide_outdated_agent_comments([FAILURE], set(), retired_identities=[FAILURE]) == 204
+    batches = [variables["ids"] for variables in post.calls if "ids" in variables]
+    assert [len(batch) for batch in batches] == [100, 100, 5]
+    assert [node_id for batch in batches for node_id in batch] == [comment.node_id for comment in comments]
+
+
+def test_providers_without_hiding_report_zero_and_make_no_calls():
+    provider = MagicMock(name="provider")
+
+    assert GitProvider.hide_outdated_agent_comments(provider, [FAILURE], set(), retired_identities=[FAILURE]) == 0
+    assert provider.mock_calls == []
+
+
 def test_github_api_errors_are_logged_and_reported_as_zero_hidden():
     comments = [
         _comment(2, f"{FAILURE}\n\nnew", node_id="new"),
@@ -260,7 +328,7 @@ def test_hide_is_skipped_without_api_calls_when_the_key_is_off(settings_snapshot
     get_settings().set("config.hide_outdated_comments", False)
     provider = _recording_provider()
 
-    pr_agent_module._hide_outdated_comments(SimpleNamespace(git_provider=provider), "review")
+    pr_agent_module._hide_outdated_comments(SimpleNamespace(git_provider=provider))
 
     assert provider.mock_calls == []
 
@@ -269,15 +337,15 @@ def test_hide_is_skipped_when_output_is_not_published(settings_snapshot):
     get_settings().set("config.publish_output", False)
     provider = _recording_provider()
 
-    pr_agent_module._hide_outdated_comments(SimpleNamespace(git_provider=provider), "review")
+    pr_agent_module._hide_outdated_comments(SimpleNamespace(git_provider=provider))
 
     assert provider.mock_calls == []
 
 
-def test_successful_review_retires_failure_and_auto_skip_notices(settings_snapshot):
+def test_review_that_settled_the_notices_retires_failure_and_auto_skip_notices(settings_snapshot):
     provider = _recording_provider()
     with patch.object(pr_agent_module.status_comment, "status_mode", return_value="separate"):
-        pr_agent_module._hide_outdated_comments(SimpleNamespace(git_provider=provider), "review")
+        pr_agent_module._hide_outdated_comments(SimpleNamespace(git_provider=provider, failure_notices_settled=True))
 
     identities, keep_ids = provider.hide_outdated_agent_comments.call_args.args
     assert set(identities) == {FAILURE, UNCHANGED, AUTO_SKIP}
@@ -285,18 +353,20 @@ def test_successful_review_retires_failure_and_auto_skip_notices(settings_snapsh
     assert set(provider.hide_outdated_agent_comments.call_args.kwargs["retired_identities"]) == {FAILURE, AUTO_SKIP}
 
 
-def test_successful_describe_only_keeps_the_newest_notice_of_each_identity(settings_snapshot):
+@pytest.mark.parametrize("command_attributes", [{}, {"failure_notices_settled": False}])
+def test_command_that_did_not_settle_the_notices_only_keeps_the_newest_of_each(command_attributes, settings_snapshot):
     provider = _recording_provider()
     with patch.object(pr_agent_module.status_comment, "status_mode", return_value="separate"):
-        pr_agent_module._hide_outdated_comments(SimpleNamespace(git_provider=provider), "describe")
+        pr_agent_module._hide_outdated_comments(SimpleNamespace(git_provider=provider, **command_attributes))
 
+    assert set(provider.hide_outdated_agent_comments.call_args.args[0]) == {FAILURE, UNCHANGED, AUTO_SKIP}
     assert provider.hide_outdated_agent_comments.call_args.kwargs["retired_identities"] == []
 
 
 def test_review_mode_status_is_a_candidate_and_always_retired(settings_snapshot):
     provider = _recording_provider()
     with patch.object(pr_agent_module.status_comment, "status_mode", return_value="review"):
-        pr_agent_module._hide_outdated_comments(SimpleNamespace(git_provider=provider), "describe")
+        pr_agent_module._hide_outdated_comments(SimpleNamespace(git_provider=provider))
 
     identities = provider.hide_outdated_agent_comments.call_args.args[0]
     assert STATUS in identities
@@ -307,17 +377,70 @@ def test_a_failing_provider_never_raises_into_the_command(settings_snapshot):
     provider = _recording_provider()
     provider.hide_outdated_agent_comments.side_effect = RuntimeError("provider down")
 
-    pr_agent_module._hide_outdated_comments(SimpleNamespace(git_provider=provider), "review")
+    pr_agent_module._hide_outdated_comments(SimpleNamespace(git_provider=provider))
 
 
-@pytest.mark.parametrize("action", ["review", "improve"])
-def test_review_aliases_count_as_reviews(action, settings_snapshot):
-    assert pr_agent_module.command2class[action] is PRReviewer
-    provider = _recording_provider()
+def _retired_after(command):
     with patch.object(pr_agent_module.status_comment, "status_mode", return_value="separate"):
-        pr_agent_module._hide_outdated_comments(SimpleNamespace(git_provider=provider), action)
+        pr_agent_module._hide_outdated_comments(command)
+    return command.git_provider.hide_outdated_agent_comments.call_args.kwargs["retired_identities"]
 
-    assert FAILURE in provider.hide_outdated_agent_comments.call_args.kwargs["retired_identities"]
+
+def test_reviewer_retires_the_notices_only_once_it_removed_them(settings_snapshot):
+    reviewer = PRReviewer.__new__(PRReviewer)
+    reviewer.git_provider = _recording_provider()
+    assert _retired_after(reviewer) == []
+
+    with patch.object(reviewer, "_review_failure_notice_managed", return_value=False):
+        reviewer._remove_review_failure_notices()
+
+    assert set(_retired_after(reviewer)) == {FAILURE, AUTO_SKIP}
+
+
+class _FakeCommand:
+    outcome = None
+
+    def __init__(self, pr_url, args=None, ai_handler=None, **kwargs):
+        self.git_provider = MagicMock(name="provider")
+
+    async def run(self):
+        if isinstance(self.outcome, Exception):
+            raise self.outcome
+        if self.outcome == "failed":
+            record_command_failure()
+            return None
+        return self.outcome
+
+
+@pytest.fixture
+def hide_calls(monkeypatch):
+    calls = []
+    monkeypatch.setattr(pr_agent_module, "enforce_request_policy", lambda _url: None)
+    monkeypatch.setattr(pr_agent_module, "apply_repo_settings", lambda _url: None)
+    monkeypatch.setattr(pr_agent_module, "flush_telemetry", lambda: None)
+    monkeypatch.setattr(pr_agent_module, "_hide_outdated_comments", calls.append)
+    for name in ("review", "describe", "add_docs"):
+        monkeypatch.setitem(pr_agent_module.command2class, name, _FakeCommand)
+    return calls
+
+
+@pytest.mark.parametrize(("action", "outcome", "hidden"), [
+    ("review", None, True),
+    ("describe", None, True),
+    ("add_docs", True, True),
+    ("review", "failed", False),
+    ("review", RuntimeError("model down"), False),
+    ("add_docs", False, False),
+])
+async def test_handle_request_hides_outdated_comments_only_after_a_successful_command(
+        hide_calls, monkeypatch, action, outcome, hidden):
+    monkeypatch.setattr(_FakeCommand, "outcome", outcome)
+    with request_cycle_context({"settings": copy.deepcopy(get_settings())}):
+        await pr_agent_module.PRAgent()._handle_request("https://example/pr/1", f"/{action}")
+
+    assert len(hide_calls) == int(hidden)
+    if hidden:
+        assert isinstance(hide_calls[0], _FakeCommand)
 
 
 def _editable_comment(comment_id, body, node_id):
@@ -333,7 +456,7 @@ def _edit_provider(post):
     return provider
 
 
-def test_github_edit_of_a_minimized_failure_notice_shows_it_again_with_one_call():
+def test_github_edit_of_a_minimized_failure_notice_shows_it_again_with_one_call(settings_snapshot):
     post = MagicMock(return_value=_graphql_response(
         payload={"data": {"unminimizeComment": {"unminimizedComment": {"isMinimized": False}}}}))
     provider = _edit_provider(post)
@@ -362,7 +485,7 @@ def test_github_edit_of_an_ordinary_comment_makes_no_graphql_call():
     RuntimeError("boom"),
     "errors",
 ])
-def test_github_unminimize_error_is_logged_and_the_edit_still_succeeds(failure):
+def test_github_unminimize_error_is_logged_and_the_edit_still_succeeds(failure, settings_snapshot):
     if failure == "errors":
         post = MagicMock(return_value=_graphql_response(payload={"errors": [{"message": "denied"}]}))
     else:
@@ -375,3 +498,16 @@ def test_github_unminimize_error_is_logged_and_the_edit_still_succeeds(failure):
 
     comment.edit.assert_called_once()
     logger.return_value.warning.assert_called_once()
+
+
+@pytest.mark.parametrize("disabled", [False, "false"])
+def test_github_edit_makes_no_graphql_call_when_hiding_is_off(disabled, settings_snapshot):
+    get_settings().set("config.hide_outdated_comments", disabled)
+    post = MagicMock()
+    provider = _edit_provider(post)
+    comment = _editable_comment(8, f"{FAILURE}\n\nold", node_id="failure-node")
+
+    assert provider.edit_comment(comment, f"{FAILURE}\n\nnew failure") is None
+
+    comment.edit.assert_called_once()
+    post.assert_not_called()
