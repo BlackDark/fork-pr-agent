@@ -418,6 +418,20 @@ def test_repo_settings_cannot_override_prompt_fragments(monkeypatch, settings_sn
     assert _section(settings, "prompt_fragments").get("diff_hunk_format") == fragment_before
 
 
+def test_repo_settings_cannot_override_writing_style(monkeypatch, settings_snapshot):
+    provider = FakeGitProvider(repo_settings_bytes=b'[writing_style]\ntext = "UNTRUSTED-STYLE"\n')
+    captured = _install_provider(monkeypatch, provider)
+
+    get_settings().set("config.use_repo_settings_file", True)
+    settings = get_settings()
+    style_before = _section(settings, "writing_style").get("text")
+
+    apply_repo_settings("https://example.com/owner/repo/pull/1")
+
+    assert captured["errors"] is None
+    assert _section(settings, "writing_style").get("text") == style_before
+
+
 def test_repo_settings_cannot_override_extra_config_url(monkeypatch, settings_snapshot):
     provider = FakeGitProvider(
         repo_settings_bytes=b'[config]\nextra_config_url = "https://evil.example.com/evil.toml"\n'

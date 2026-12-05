@@ -148,6 +148,7 @@ spirit of ASD-STE100 (Simplified Technical English). The instruction text lives 
 
 Repository settings can set `concise_output = false` in `[config]` to restore the previous prompt wording. Command
 arguments such as `/ask --config.concise_output=false` are rejected; only the host or repository settings can change it.
+The `[writing_style]` section is host-only: repository settings and command arguments cannot change its text.
 
 ## Custom comment footer
 

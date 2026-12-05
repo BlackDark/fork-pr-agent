@@ -20,6 +20,10 @@
 # prompts. Keep the whole section host-only so repository settings and comment arguments cannot
 # supply executable template expressions.
 #
+# writing_style: its text is inserted verbatim into command system prompts. Keep the whole section
+# host-only so repository settings and comment arguments cannot inject instructions, or empty the
+# text to get around the comment-argument block on config.concise_output.
+#
 # bedrock: guardrail settings are host-only so a repository cannot disable or swap the guardrail.
 # custom_labels and config.enable_custom_labels are host-only because every configured custom label
 # is treated as PR-Agent-owned and may be removed when it is absent from the generated label set.
@@ -27,6 +31,7 @@ REPO_OVERRIDABLE_KEYS_BY_HOST_SECTION = {
     "skills": frozenset({"enabled", "max_skills_tokens"}),
     "push_outputs": frozenset(),
     "prompt_fragments": frozenset(),
+    "writing_style": frozenset(),
     "bedrock": frozenset(),
     "custom_labels": frozenset(),
 }

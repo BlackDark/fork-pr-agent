@@ -47,10 +47,10 @@ code line 2 that remained unchanged in the PR
 -code line that was removed in the PR
 +code line added in the PR
 code line 3 that remained unchanged in the PR
-======
-{% if writing_style %}
+======{% if writing_style %}
 
 {{ writing_style }}{% endif %}
+
 """
 
 user="""PR Info:

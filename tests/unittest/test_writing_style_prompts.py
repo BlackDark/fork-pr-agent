@@ -84,6 +84,8 @@ def test_default_prompt_includes_style_block_once(monkeypatch, concise_output_se
     prompt = _render_system(template(), command.vars)
 
     assert prompt.count(STYLE_MARKER) == 1
+    assert f"\n\n{STYLE_MARKER}" in prompt
+    assert f"\n\n\n{STYLE_MARKER}" not in prompt
     assert get_settings().writing_style.text.strip() in prompt
 
 
