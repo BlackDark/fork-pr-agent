@@ -83,6 +83,7 @@ from .request_timeout import get_http_request_timeout, refresh_session_request_t
 
 # A collapsed outdated notice opens its <details> block on the line after its identity marker.
 _OUTDATED_NOTICE_OPEN = "<details><summary>"
+_FINDING_THREAD_NOTE_ID_RE = re.compile(r"#note_(\d{1,20})\Z")
 
 
 def _is_collapsed_outdated_notice(body: str) -> bool:
@@ -216,6 +217,41 @@ _STATUS_DESCRIPTIONS = {
     "in_progress": "PR-Agent review in progress",
     "review_failed": "PR-Agent review did not complete",
 }
+
+
+def _finding_thread_note_id(finding) -> str | None:
+    url = finding.get("url") if isinstance(finding, dict) else None
+    match = _FINDING_THREAD_NOTE_ID_RE.search(url) if isinstance(url, str) else None
+    return match.group(1) if match else None
+
+
+def _finding_thread_anchors(finding) -> set:
+    """The (path, line) pairs a finding's thread can open on: its lines, or the line after a range."""
+    if not isinstance(finding, dict) or not finding.get("path") or not isinstance(finding.get("line_start"), int):
+        return set()
+    start = finding["line_start"]
+    end = finding.get("line_end") if isinstance(finding.get("line_end"), int) else start
+    return {(finding["path"], line) for line in range(start, max(start, end) + 2)}
+
+
+def _finding_thread_targets(resolved, still_open) -> tuple[set, set, set]:
+    """The threads to resolve, as (path, note id) and (path, line) pairs, and the note ids to keep open."""
+    wanted_notes = set()
+    wanted_lines = set()
+    for finding in resolved:
+        if not isinstance(finding, dict) or not finding.get("path"):
+            continue
+        note_id = _finding_thread_note_id(finding)
+        if note_id is not None:
+            wanted_notes.add((finding["path"], note_id))
+        else:
+            wanted_lines |= _finding_thread_anchors(finding)
+    kept_notes = set()
+    for finding in still_open or ():
+        wanted_lines -= _finding_thread_anchors(finding)
+        if (note_id := _finding_thread_note_id(finding)) is not None:
+            kept_notes.add(note_id)
+    return wanted_notes, wanted_lines, kept_notes
 
 
 def _eligible_own_inline_thread(discussion, own_user_id: int):
@@ -2287,15 +2323,19 @@ class GitLabProvider(GitProvider):
         except (GitlabError, RequestException) as e:
             get_logger().warning(f"Failed to reopen resolved review thread: {e}")
 
-    def resolve_threads_of_resolved_findings(self, resolved: list[dict]) -> int:
+    def resolve_threads_of_resolved_findings(self, resolved: list[dict], still_open=()) -> int:
         """Resolve PR-Agent's open inline threads for findings the review marked as addressed.
 
-        ``resolved`` holds the previous state's findings (``path``, ``line_start``, ``line_end``).
-        A thread matches by its opening note: PR-Agent's own, on the same file, and anchored within
-        the finding's lines. A range is anchored on its last line or the line after it, so the range
-        is widened by one. Human replies do not block it, since the review itself decided the finding
-        is gone. Returns the number of matching threads that are resolved afterwards, including the
-        ones an earlier sweep of this run already resolved. Opt-in with
+        ``resolved`` holds the previous state's findings (``path``, ``line_start``, ``line_end``, ``url``).
+        A thread matches by its opening note, which must be PR-Agent's own and on the finding's file.
+        A finding whose ``url`` ends in ``#note_<id>`` matches only the thread that note opens. A finding
+        without one (older state, or a draft note) matches a thread anchored within its lines; a range is
+        anchored on its last line or the line after it, so the range is widened by one. The thread of a
+        ``still_open`` finding is never resolved: neither the one its ``#note_<id>`` opens, nor a thread
+        anchored within its lines. A thread keeps the lines it was posted on, so the caller passes an open
+        finding with its earlier lines too. Human replies do not block a match, since the review itself
+        decided the finding is gone. Returns the number of matching threads that are resolved afterwards,
+        including the ones an earlier sweep of this run already resolved. Opt-in with
         gitlab.auto_resolve_fixed_inline_threads.
         """
         if not resolved or not _as_bool_setting(get_settings().get("GITLAB.AUTO_RESOLVE_FIXED_INLINE_THREADS", False)):
@@ -2303,15 +2343,8 @@ class GitLabProvider(GitProvider):
         own_user_id = self._get_own_user_id()
         if own_user_id is None:
             return 0
-        wanted = set()
-        for finding in resolved:
-            if (not isinstance(finding, dict) or not finding.get("path")
-                    or not isinstance(finding.get("line_start"), int)):
-                continue
-            start = finding["line_start"]
-            end = finding.get("line_end") if isinstance(finding.get("line_end"), int) else start
-            wanted.update((finding["path"], line) for line in range(start, max(start, end) + 2))
-        if not wanted:
+        wanted_notes, wanted_lines, kept_notes = _finding_thread_targets(resolved, still_open)
+        if not wanted_notes and not wanted_lines:
             return 0
         try:
             discussions = self.mr.discussions.list(get_all=True, per_page=100)
@@ -2327,8 +2360,11 @@ class GitLabProvider(GitProvider):
                 continue
             author = opener.get('author') if isinstance(opener.get('author'), dict) else {}
             position = opener.get('position') if isinstance(opener.get('position'), dict) else {}
-            if (author.get('id') != own_user_id or not is_agent_inline_comment(opener.get('body'))
-                    or (position.get('new_path'), position.get('new_line')) not in wanted):
+            path = position.get('new_path')
+            note_id = str(opener.get('id'))
+            if (note_id in kept_notes or author.get('id') != own_user_id
+                    or not is_agent_inline_comment(opener.get('body'))
+                    or ((path, note_id) not in wanted_notes and (path, position.get('new_line')) not in wanted_lines)):
                 continue
             if opener.get('resolved'):
                 already_resolved += 1

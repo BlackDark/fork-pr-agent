@@ -1786,14 +1786,14 @@ class GithubProvider(GitProvider):
             get_logger().exception(f"Failed to resolve comment thread: {e}")
             return False
 
-    def resolve_threads_of_resolved_findings(self, resolved: list[dict]) -> int:
+    def resolve_threads_of_resolved_findings(self, resolved: list[dict], still_open=()) -> int:
         """Resolve PR-Agent's own review threads of findings the review marked as addressed.
 
         A finding maps to its thread through its ``url`` (``...#discussion_r<id>``), the root comment it was
-        published as. Findings without that URL are skipped: on GitHub, matching by path and line could close
-        another PR-Agent thread on the same line. Returns the number of matching threads that are resolved
-        afterwards, already resolved ones included; an API error ends the run with the count so far. Opt-in
-        with github.auto_resolve_fixed_inline_threads.
+        published as. That match is exact, so ``still_open`` is not needed. Findings without that URL are
+        skipped: on GitHub, matching by path and line could close another PR-Agent thread on the same line.
+        Returns the number of matching threads that are resolved afterwards, already resolved ones included;
+        an API error ends the run with the count so far. Opt-in with github.auto_resolve_fixed_inline_threads.
         """
         if not resolved or not _as_bool_setting(get_settings().get("GITHUB.AUTO_RESOLVE_FIXED_INLINE_THREADS", False)):
             return 0

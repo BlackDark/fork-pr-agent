@@ -2750,8 +2750,14 @@ class PRReviewer:
         resolver = getattr(self.git_provider, "resolve_threads_of_resolved_findings", None)
         if not callable(resolver) or not resolved:
             return
+        current = result.state.get("findings") if isinstance(result.state, dict) else None
+        still_open = [f for f in current or [] if isinstance(f, dict) and f.get("state") == "ACTIVE"]
+        open_ids = {f.get("finding_id") for f in still_open}
+        # Reconciliation moves an open finding to this head's lines, but its thread keeps the earlier ones.
+        still_open += [f for f in previous.get("findings") or []
+                       if isinstance(f, dict) and f.get("finding_id") in open_ids]
         try:
-            resolved_threads = resolver(resolved)
+            resolved_threads = resolver(resolved, still_open)
         except Exception as e:
             get_logger().warning(f"Resolving threads of addressed findings failed: {type(e).__name__}")
             return

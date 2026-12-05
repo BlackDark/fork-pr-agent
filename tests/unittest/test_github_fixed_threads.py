@@ -96,6 +96,13 @@ def test_threads_not_opened_by_pr_agent_stay_open(enabled, thread):
     assert post.resolved == []
 
 
+def test_findings_still_open_do_not_change_the_exact_url_match(enabled):
+    post = _graphql_double([_page([_thread("T1", 101), _thread("T2", 102)])])
+
+    assert _provider(post).resolve_threads_of_resolved_findings([_finding(101)], [_finding(102)]) == 1
+    assert post.resolved == ["T1"]
+
+
 def test_own_thread_of_another_comment_stays_open(enabled):
     post = _graphql_double([_page([_thread("T2", 102)])])
 
