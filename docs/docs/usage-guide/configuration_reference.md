@@ -143,6 +143,9 @@ See [Configuration options](../usage-guide/configuration_options.md#global-confi
 | `restricted_mode` | false | when true, skip operations that require elevated permissions (e.g. pushing code to the repository) |
 | `is_auto_command` | false | will be auto-set to true if the command is triggered by an automation |
 | `skip_unchanged_diff` | false | skip automatic or CLI /review and /describe when the PR is unchanged since their last successful run. See docs/docs/usage-guide/automations_and_usage.md |
+| `auto_commands_max_files` | 100 | skip automatic commands on PRs changing more files; 0 disables. See "Skipping large PRs" in additional_configurations.md |
+| `auto_commands_max_changed_lines` | 3000 | skip automatic commands on PRs with more changed lines; 0 disables. See "Skipping large PRs" in the docs |
+| `auto_commands_skip_notice` | true | post one notice when automatic commands are skipped (also for ignored authors). See additional_configurations.md |
 | `propagate_command_errors` | false | when true, a command re-raises instead of swallowing an internal error, so a caller can tell a failed run from an empty one |
 | `enable_ai_metadata` | false | will enable adding ai metadata |
 | `add_user_to_requests` | false | send the current command and PR URL in the OpenAI-compatible "user" request field, for provider-side attribution of requests (e.g. OpenRouter "external_user") |

@@ -33,6 +33,7 @@ from pr_agent.servers.request_body_limit import create_server_app
 from pr_agent.servers.utils import (
     auto_feedback_disabled,
     dedupe_review_commands,
+    exceeded_auto_command_limits,
     get_include_pr_labels,
     get_pr_commands,
     host_settings_unavailable,
@@ -41,6 +42,8 @@ from pr_agent.servers.utils import (
     load_host_settings_for_webhook,
     payload_log_summary,
     pin_host_settings_source_for_webhook,
+    publish_ignored_author_notice,
+    publish_size_notice,
     push_trigger_slot,
     shared_should_process_pr_logic,
 )
@@ -97,8 +100,7 @@ async def handle_request(
 
 async def _perform_commands_gitlab(commands_conf: str, agent: PRAgent, api_url: str,
                                    log_context: dict, data: dict):
-    feedback_on_draft = _as_bool_setting(get_settings().get("gitlab.feedback_on_draft_pr", False))
-    if is_draft(data) and not feedback_on_draft:
+    if _draft_without_feedback(data):
         get_logger().info(f"Skipping draft MR: {api_url}")
         return
     # auto commands for PR, and auto feedback is disabled
@@ -106,12 +108,22 @@ async def _perform_commands_gitlab(commands_conf: str, agent: PRAgent, api_url: 
         get_logger().info(f"Auto feedback is disabled, skipping auto commands for PR {api_url=}", **log_context)
         return
     if not await asyncio.to_thread(should_process_pr_logic, data): # Here we already updated the configurations
+        await asyncio.to_thread(
+            lambda: publish_ignored_author_notice(api_url, data, "gitlab", _resolved_mr_author(data)))
         return
     commands = (
         get_pr_commands("gitlab")
         if commands_conf == "pr_commands"
         else dedupe_review_commands(normalize_setting_list(get_settings().get(f"gitlab.{commands_conf}", {})))
     )
+    if not commands:
+        get_logger().info(f"No {commands_conf} configured, skipping auto commands")
+        return
+    exceeded = await asyncio.to_thread(exceeded_auto_command_limits, api_url)
+    if exceeded:
+        get_logger().info(f"Skipping auto commands for a large MR: {api_url=}, {exceeded=}")
+        await asyncio.to_thread(publish_size_notice, api_url, exceeded)
+        return
     get_settings().set("config.is_auto_command", True)
     for command in commands:
         try:
@@ -184,6 +196,17 @@ def is_draft(data) -> bool:
     except Exception as e:
         get_logger().error(f"Failed 'is_draft' logic: {e}")
     return False
+
+def _draft_without_feedback(data) -> bool:
+    return is_draft(data) and not _as_bool_setting(get_settings().get("gitlab.feedback_on_draft_pr", False))
+
+def _is_automatic_mr_event(data) -> bool:
+    """Whether the MR event triggers pr_commands or push_commands: open, reopen, push, or draft to ready."""
+    attributes = data.get("object_attributes") or {}
+    action = attributes.get("action")
+    if action in ("open", "reopen"):
+        return True
+    return action == "update" and bool(attributes.get("oldrev") or is_draft_ready(data))
 
 def is_draft_ready(data) -> bool:
     try:
@@ -300,8 +323,11 @@ async def is_bot_assigned_as_reviewer(data) -> bool:
         get_logger().error(f"Failed 'is_bot_assigned_as_reviewer' logic: {e}")
     return False
 
-def should_process_pr_logic(data) -> bool:
-    """Use the MR author for effective repository exclusions, not the update actor."""
+def _resolved_mr_author(data) -> str | None:
+    """Return the MR author fetched from GitLab when an author exclusion needs it and the actor is someone else.
+
+    None means the payload's own author field applies; "" means the author could not be resolved.
+    """
     author = None
     attributes = data.get("object_attributes") if isinstance(data, dict) else None
     actor = data.get("user") if isinstance(data, dict) else None
@@ -327,7 +353,12 @@ def should_process_pr_logic(data) -> bool:
                 get_logger().warning(
                     f"Unable to resolve GitLab MR author for repository exclusion ({type(error).__name__})"
                 )
-    return shared_should_process_pr_logic(data, provider="gitlab", sender=author)
+    return author
+
+
+def should_process_pr_logic(data) -> bool:
+    """Use the MR author for effective repository exclusions, not the update actor."""
+    return shared_should_process_pr_logic(data, provider="gitlab", sender=_resolved_mr_author(data))
 
 
 def _is_merge_request_not_found(error: Exception) -> bool:
@@ -588,6 +619,9 @@ async def process_gitlab_event(data: dict, log_context: dict):
                   if get_include_pr_labels() else should_process_pr_logic(data))
         )
         if not prefilter_allowed:
+            if _is_automatic_mr_event(data) and not _draft_without_feedback(data):
+                await asyncio.to_thread(
+                    publish_ignored_author_notice, attributes.get("url"), data, "gitlab", author_override)
             return
         object_attributes = data.get('object_attributes', {})
         if object_attributes.get('action') in ['open', 'reopen']:
