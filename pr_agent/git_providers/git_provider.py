@@ -1178,9 +1178,11 @@ class GitProvider(ABC):
     def resolve_outdated_inline_threads(self):  # noqa: B027 - intentional no-op
         pass
 
-    def resolve_threads_of_resolved_findings(self, resolved: list[dict]) -> int:
+    def resolve_threads_of_resolved_findings(self, resolved: list[dict], still_open=()) -> int:
         """Resolve inline threads of findings the review state marked as addressed.
 
+        ``still_open`` holds the findings this run keeps open, each also with its previous-state lines when it
+        had them; a provider must not resolve their threads.
         Returns how many of those threads are resolved afterwards, already resolved ones included; 0 when unsupported.
         """
         return 0
