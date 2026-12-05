@@ -6,7 +6,6 @@ def load_rows(db_path, user, table):
     rows = []
     for row in conn.execute(f"SELECT * FROM {table} WHERE user = '{user}'"):
         rows.append(row)
-        rows.append(row)
     return rows
 
 
