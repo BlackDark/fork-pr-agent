@@ -110,6 +110,7 @@ See [Configuration options](../usage-guide/configuration_options.md#global-confi
 | `output_run_details` | false | if true, append an agent run details section (model, tokens, time cost, AI calls) to generated PR comments |
 | `output_run_cost` | false | if true, collect estimated LiteLLM API cost and include it inside the enabled run details section |
 | `status_comment` | false | if true, keep one PR-Agent status comment per PR: running command, last results, total tokens; see additional_configurations.md |
+| `status_comment_mode` | "review" | "review": the status lives in the review comment (needs compact_layout and persistent_comment); "separate": its own comment |
 | `model_prices` | {} | host-only table: USD per 1M tokens by model name; empty or not a table hides cost. See [docs](additional_configurations.md#cost-estimate) |
 | `large_patch_policy` | "clip" | "clip" (default) or "skip"; a missing value is treated as "clip" |
 | `duplicate_prompt_examples` | false |  |

@@ -9,6 +9,7 @@ from functools import partial
 from openai import APIError
 from pydantic import ValidationError
 
+from pr_agent.algo import status_comment, status_render
 from pr_agent.algo.ai_handlers.base_ai_handler import BaseAiHandler
 from pr_agent.algo.ai_handlers.litellm_ai_handler import LiteLLMAIHandler
 from pr_agent.algo.artifacts import get_artifact_context, prompt_boundary_markers, resolve_artifact_path
@@ -104,7 +105,7 @@ from pr_agent.algo.run_output import (
     show_custom_comment_footer,
     show_relevant_configurations,
 )
-from pr_agent.algo.setting_utils import _as_bool_setting, get_writing_style_context
+from pr_agent.algo.setting_utils import _as_bool_setting, get_writing_style_context, review_published_as_check_run
 from pr_agent.algo.skills_loader import get_skills_context
 from pr_agent.algo.structural_reach import build_structural_reach
 from pr_agent.algo.suggestion_checks import (
@@ -367,6 +368,7 @@ class PRReviewer:
     _review_published = False
     _keep_review_failure_notices = False
     _review_progress_status_published = False
+    _status_block = False
 
     def __init__(self, pr_url: str, args: list = None,
                  ai_handler: partial[BaseAiHandler,] = LiteLLMAIHandler, alias_notice: str = ""):
@@ -1023,7 +1025,7 @@ class PRReviewer:
                 persistent_write_failed = True
                 self._review_output_touched = True
                 result = self.git_provider.publish_persistent_comment_full(
-                    pr_review, **persistent_args
+                    self._persistent_review_body(pr_review), **persistent_args
                 )
                 persistent_write_failed = not self._persistent_publish_succeeded(result)
                 if persistent_write_failed:
@@ -1040,7 +1042,7 @@ class PRReviewer:
                     **review_thread_kwargs,
                 )
             elif get_settings().pr_reviewer.persistent_comment and not self.incremental.is_incremental:
-                final_update_message = get_settings().pr_reviewer.final_update_message
+                final_update_message = get_settings().pr_reviewer.final_update_message and not self._status_block
                 persistent_args = dict(
                     initial_header=pr_review.split("\n", 1)[0],
                     update_header=not self._compact_review_enabled(),
@@ -1051,14 +1053,15 @@ class PRReviewer:
                 )
                 if not self._review_finding_state_in_play():
                     self._review_output_touched = True
-                    self.git_provider.publish_persistent_comment(pr_review, **persistent_args)
+                    self.git_provider.publish_persistent_comment(
+                        self._persistent_review_body(pr_review), **persistent_args)
                 elif state_result is not None:
                     persistent_args["require_agent_authorship"] = True
                     persistent_args["fallback_on_error"] = False
                     persistent_write_failed = True
                     self._review_output_touched = True
                     result = self.git_provider.publish_persistent_comment_full(
-                        pr_review, **persistent_args
+                        self._persistent_review_body(pr_review), **persistent_args
                     )
                     persistent_write_failed = not self._persistent_publish_succeeded(result)
                     if persistent_write_failed:
@@ -1071,7 +1074,7 @@ class PRReviewer:
                     persistent_write_failed = True
                     self._review_output_touched = True
                     result = self.git_provider.publish_persistent_comment_full(
-                        pr_review, **persistent_args
+                        self._persistent_review_body(pr_review), **persistent_args
                     )
                     persistent_write_failed = not self._persistent_publish_succeeded(result)
                     if persistent_write_failed:
@@ -1081,7 +1084,8 @@ class PRReviewer:
                     # a comment PR-Agent did not author. An identity this deployment cannot
                     # resolve is not a reason to demote the canonical review.
                     self._review_output_touched = True
-                    self.git_provider.publish_persistent_comment(pr_review, **persistent_args)
+                    self.git_provider.publish_persistent_comment(
+                        self._persistent_review_body(pr_review), **persistent_args)
                 else:
                     # An unverified provider identity must never update a canonical review.
                     non_authoritative_review = True
@@ -1182,10 +1186,7 @@ class PRReviewer:
         provider = getattr(self, "git_provider", None)
         if provider is None:
             return False
-        if (
-            getattr(getattr(settings, "github", None), "publish_as_check_run", False)
-            and callable(getattr(provider, "_publish_check_run", None))
-        ):
+        if review_published_as_check_run(provider):
             return False
         if getattr(getattr(self, "incremental", None), "is_incremental", False):
             return False
@@ -1221,18 +1222,11 @@ class PRReviewer:
         )
 
     def _publish_review_check_run(self, pr_review: str) -> bool:
-        if not getattr(
-            getattr(get_settings(), "github", None),
-            "publish_as_check_run",
-            False,
-        ):
-            return False
-        publisher = getattr(self.git_provider, "_publish_check_run", None)
-        if not callable(publisher):
+        if not review_published_as_check_run(self.git_provider):
             return False
         self._review_output_touched = True
         try:
-            return publisher(pr_review, "review") is True
+            return self.git_provider._publish_check_run(pr_review, "review") is True
         except Exception as error:
             get_logger().warning(
                 f"Failed to publish review check run, error: {error}"
@@ -1479,6 +1473,26 @@ class PRReviewer:
                                    include_resolved=not self._compact_review_enabled())
 
     def _review_comment_max_chars(self) -> int | None:
+        limit = self._review_comment_limit()
+        if limit is None or not self._status_block:
+            return limit
+        return limit - status_render.status_marker_reserve()
+
+    def _persistent_review_body(self, pr_review: str) -> str:
+        """The persistent review body, keeping the status block the review comment carries."""
+        if not self._status_block:
+            return pr_review
+        try:
+            state = status_comment.read_review_status(self.git_provider)
+            return status_render.apply_to_review_body(
+                pr_review, state, show_cost=status_comment.prices_configured(),
+                max_chars=self._review_comment_limit(),
+            )
+        except Exception as e:
+            get_logger().warning(f"Could not keep the status block of the review comment, error: {e}")
+            return pr_review
+
+    def _review_comment_limit(self) -> int | None:
         for attribute in ("max_comment_chars", "max_comment_length"):
             value = getattr(self.git_provider, attribute, None)
             if isinstance(value, int) and value > 0:
@@ -2339,6 +2353,7 @@ class PRReviewer:
                               f"{self.git_provider.incremental.first_new_commit_sha}"
             incremental_review_markdown_text = f"Starting from commit {last_commit_url}"
 
+        self._status_block = status_comment.review_mode_active(self.git_provider)
         if self._compact_review:
             context_line = (f"🔂 Review of commit {commit_review_markdown_text}" if commit_review_markdown_text
                             else incremental_review_markdown_text)

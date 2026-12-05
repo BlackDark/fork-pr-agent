@@ -1,28 +1,38 @@
 """One status comment per pull request that tracks every PR-Agent command and its token usage.
 
-Opt-in with ``config.status_comment``. The comment is created when the first command starts and
-edited afterwards; it never posts a second note. It shows what is running, the last result of
-each command, and the token totals over all commands on the pull request. Its state lives in a
-hidden marker in the comment itself, so there is nothing to store elsewhere.
+Opt-in with ``config.status_comment``. With ``config.status_comment_mode = "review"`` (default) the status lives in
+the persistent review comment, see status_render. Otherwise it is a comment of its own. Either way it never posts a
+second note, and its state lives in a hidden marker in the comment itself, so there is nothing to store elsewhere.
 """
 
 from __future__ import annotations
 
-import base64
-import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import Decimal
 
-from pr_agent.algo.comment_identity import PRStatusIdentity
+from pr_agent.algo.comment_identity import (
+    PRReviewIdentity,
+    PRStatusIdentity,
+    comment_authorship_available,
+    comment_matches_identity,
+    get_review_heading,
+    render_hidden_marker,
+)
 from pr_agent.algo.i18n import t
-from pr_agent.algo.setting_utils import _as_bool_setting
+from pr_agent.algo.setting_utils import _as_bool_setting, review_published_as_check_run
+from pr_agent.algo.status_render import (
+    apply_to_review_body,
+    encode_state,
+    entry_cost_text,
+    money,
+    parse_state,
+    total_cost_text,
+)
 from pr_agent.config_loader import get_bot_display_name, get_settings
 from pr_agent.log import get_logger
 
 STATUS_IDENTITY = PRStatusIdentity.STATUS.value
-_STATE_PREFIX = "<!-- pr-agent-status-state:"
-_STATE_SUFFIX = "-->"
 _MAX_HISTORY = 20
 
 
@@ -32,74 +42,44 @@ def status_comment_enabled() -> bool:
             and _as_bool_setting(settings.config.get("publish_output", True), default=True))
 
 
-def _empty_state() -> dict:
-    return {"version": 1, "running": None, "commands": [], "totals": {"input": 0, "output": 0, "calls": 0}}
+def status_mode(git_provider) -> str:
+    """"review" when the status can live in the review comment, otherwise "separate"."""
+    configured = get_settings().config.get("status_comment_mode", "review")
+    if configured not in ("review", "separate"):
+        get_logger().warning(f"Unknown config.status_comment_mode {configured!r}; using \"separate\"")
+        return "separate"
+    if configured == "separate" or not _review_comment_can_hold_status(git_provider):
+        return "separate"
+    return "review"
 
 
-def parse_state(body: str) -> dict:
-    """The state stored in a status comment body, or a fresh state when it is missing or broken."""
-    if not isinstance(body, str):
-        return _empty_state()
-    start = body.rfind(_STATE_PREFIX)
-    if start < 0:
-        return _empty_state()
-    end = body.find(_STATE_SUFFIX, start + len(_STATE_PREFIX))
-    if end < 0:
-        return _empty_state()
-    try:
-        state = json.loads(base64.b64decode(body[start + len(_STATE_PREFIX):end].strip()))
-    except (ValueError, TypeError):
-        return _empty_state()
-    if not isinstance(state, dict) or state.get("version") != 1:
-        return _empty_state()
-    totals = state.get("totals")
-    if not isinstance(totals, dict) or not isinstance(state.get("commands"), list):
-        return _empty_state()
-    for key in ("input", "output", "calls"):
-        if not isinstance(totals.get(key), int) or totals[key] < 0:
-            return _empty_state()
-    if not _valid_cost_totals(totals):
-        return _empty_state()
-    return state
+def _review_comment_can_hold_status(git_provider) -> bool:
+    pr_reviewer = get_settings().pr_reviewer
+    return (bool(git_provider.is_supported("gfm_markdown"))
+            and _as_bool_setting(pr_reviewer.get("compact_layout", True))
+            and _as_bool_setting(pr_reviewer.get("persistent_comment", True))
+            and bool(git_provider.supports_comment_editing())
+            and comment_authorship_available(git_provider)
+            and not review_published_as_check_run(git_provider))
 
 
-def _valid_cost_totals(totals: dict) -> bool:
-    if "cost" in totals and _money(totals["cost"]) is None:
+def review_mode_active(git_provider) -> bool:
+    if not status_comment_enabled():
         return False
-    return "cost_complete" not in totals or isinstance(totals["cost_complete"], bool)
-
-
-def _money(value) -> Decimal | None:
-    if not isinstance(value, str):
-        return None
     try:
-        amount = Decimal(value)
-    except InvalidOperation:
-        return None
-    return amount if amount.is_finite() and amount >= 0 else None
+        return status_mode(git_provider) == "review"
+    except Exception as e:
+        get_logger().warning(f"PR-Agent status mode could not be resolved, error: {e}")
+        return False
 
 
-def _format_cost(cost: Decimal) -> str:
-    """Two decimals, or as many as show one significant digit of a small amount."""
-    if cost <= 0:
-        return "$0.00"
-    places = max(2, -cost.adjusted())
-    return f"${cost.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP):f}"
-
-
-def _price_table_configured() -> bool:
+def prices_configured() -> bool:
     prices = get_settings().get("config.model_prices", {})
     if isinstance(prices, Mapping):
         return bool(prices)
     if prices is not None:
         get_logger().warning(f"config.model_prices must be a table, got {type(prices).__name__}; showing no cost")
     return False
-
-
-def _encode_state(state: dict) -> str:
-    # Base64 keeps "-->" and Markdown in user-controlled values out of the hidden comment.
-    payload = base64.b64encode(json.dumps(state, separators=(",", ":")).encode()).decode()
-    return f"{_STATE_PREFIX}{payload}{_STATE_SUFFIX}"
 
 
 def _now() -> str:
@@ -120,7 +100,7 @@ def _add_cost(state: dict, cost_usd: Decimal | None, partial_cost_usd: Decimal |
         totals["cost_complete"] = False
     known_cost = cost_usd if cost_usd is not None else partial_cost_usd
     if known_cost is not None:
-        totals["cost"] = str(_money(totals["cost"]) + known_cost)
+        totals["cost"] = str(money(totals["cost"]) + known_cost)
 
 
 def record_result(state: dict, command: str, ok: bool, input_tokens: int, output_tokens: int, calls: int,
@@ -143,15 +123,6 @@ def record_result(state: dict, command: str, ok: bool, input_tokens: int, output
     return state
 
 
-def _total_cost_text(totals: dict) -> str:
-    if "cost" not in totals:
-        return ""
-    cost = _format_cost(_money(totals["cost"]) or Decimal(0))
-    if totals.get("cost_complete"):
-        return " " + t("status_comment.cost_total", cost=cost)
-    return " " + t("status_comment.cost_total_lower_bound", cost=cost)
-
-
 def _history_table(commands: list, show_cost: bool) -> list[str]:
     header = ["Command", "Result", "When", "Tokens in / out", "Model"]
     if show_cost:
@@ -166,18 +137,13 @@ def _history_table(commands: list, show_cost: bool) -> list[str]:
             entry.get("model", ""),
         ]
         if show_cost:
-            cells.append(_entry_cost_text(entry))
+            cells.append(entry_cost_text(entry))
         lines.append("| " + " | ".join(cells) + " |")
     return lines
 
 
-def _entry_cost_text(entry: dict) -> str:
-    cost = _money(entry.get("cost"))
-    return _format_cost(cost) if cost is not None else t("status_comment.cost_unknown")
-
-
 def render(state: dict) -> str:
-    """The visible status comment for ``state``, with the state marker at the end."""
+    """The visible separate status comment for ``state``, with the state marker at the end."""
     lines = [STATUS_IDENTITY, f"### {get_bot_display_name()} status", ""]
     running = state.get("running")
     if isinstance(running, dict):
@@ -189,14 +155,14 @@ def render(state: dict) -> str:
     else:
         lines.append("Idle")
     totals = state["totals"]
-    show_cost = _price_table_configured()
-    cost_text = _total_cost_text(totals) if show_cost else ""
+    show_cost = prices_configured()
+    cost_text = total_cost_text(totals) if show_cost else ""
     lines += ["", f"**Tokens on this merge request:** {totals['input']:,} in / {totals['output']:,} out "
                   f"({totals['input'] + totals['output']:,} total) in {totals['calls']:,} AI call(s){cost_text}"]
     if state.get("commands"):
         lines += ["", "<details><summary>Command history</summary>", "",
                   *_history_table(state["commands"], show_cost), "", "</details>"]
-    lines += ["", _encode_state(state)]
+    lines += ["", encode_state(state)]
     return "\n".join(lines) + "\n"
 
 
@@ -214,20 +180,73 @@ def _find(git_provider):
     return None, ""
 
 
-def update(git_provider, change) -> None:
-    """Apply ``change(state)`` to the pull request's status comment, creating it if needed.
+def _find_review_comment(git_provider):
+    for comment in git_provider.get_issue_comments_newest_first():
+        body = git_provider._get_comment_body(comment)
+        if not comment_matches_identity(body, PRReviewIdentity.REGULAR.value):
+            continue
+        try:
+            if not git_provider.is_comment_authored_by_pr_agent(comment):
+                continue
+        except Exception:
+            continue
+        return comment, body
+    return None, ""
 
-    Any failure is logged; the status comment must never break a command.
+
+def read_review_status(git_provider) -> dict:
+    """The status state in the bot's review comment, with no command running; fresh when there is none."""
+    _comment, body = _find_review_comment(git_provider)
+    state = parse_state(body)
+    state["running"] = None
+    return state
+
+
+def update(git_provider, change) -> None:
+    """Apply ``change(state)`` to the pull request's status, creating its comment if needed.
+
+    Any failure is logged; the status must never break a command.
     """
     try:
         if not git_provider.supports_comment_editing():
             return
-        comment, body = _find(git_provider)
-        state = change(parse_state(body))
-        rendered = render(state)
-        if comment is None:
-            git_provider.publish_comment(rendered)
-        elif git_provider.edit_comment(comment, rendered) is False:
-            get_logger().warning("Could not update the PR-Agent status comment")
+        if status_mode(git_provider) == "review":
+            _update_review_comment(git_provider, change)
+        else:
+            _update_status_comment(git_provider, change)
     except Exception as e:
         get_logger().warning(f"PR-Agent status comment update failed: {type(e).__name__}: {e}")
+
+
+def _update_review_comment(git_provider, change) -> None:
+    comment, body = _find_review_comment(git_provider)
+    state = change(parse_state(body))
+    if comment is None:
+        marker = render_hidden_marker(PRReviewIdentity.REGULAR.value, git_provider)
+        new_body = f"#### {get_review_heading()}\n\n{marker}\n"
+        thread_kwargs = {"as_thread": True} if git_provider.should_publish_review_as_thread() else {}
+        git_provider.publish_comment(apply_to_review_body(new_body, state, show_cost=prices_configured()),
+                                     **thread_kwargs)
+        return
+    rendered = apply_to_review_body(body, state, show_cost=prices_configured(),
+                                    max_chars=_provider_comment_limit(git_provider))
+    if git_provider.edit_comment(comment, rendered) is False:
+        get_logger().warning("Could not update the PR-Agent review comment with its status")
+
+
+def _provider_comment_limit(git_provider) -> int | None:
+    for attribute in ("max_comment_chars", "max_comment_length"):
+        value = getattr(git_provider, attribute, None)
+        if isinstance(value, int) and value > 0:
+            return value
+    return None
+
+
+def _update_status_comment(git_provider, change) -> None:
+    comment, body = _find(git_provider)
+    state = change(parse_state(body))
+    rendered = render(state)
+    if comment is None:
+        git_provider.publish_comment(rendered)
+    elif git_provider.edit_comment(comment, rendered) is False:
+        get_logger().warning("Could not update the PR-Agent status comment")

@@ -321,13 +321,27 @@ With `persistent_comment=true` (the default for both commands), a rerun updates 
 ```toml
 [config]
 status_comment = true
+status_comment_mode = "review"  # or "separate"
 ```
 
-PR-Agent keeps a single status comment on the pull request and edits it instead of posting new notes. When a
-command starts, the comment shows it as running; when it ends, the comment shows the result, a history of the last
-20 commands, and the input and output tokens summed over every command on the pull request. Configuration commands
-such as `/config` and `/help` are not tracked. Combine it with `pr_reviewer.final_update_message = false` to drop
-the separate "Persistent review updated" note. The comment needs a provider that can edit comments.
+PR-Agent keeps the status on the pull request in a single comment and edits it instead of posting new notes. When a
+command starts, the comment shows it as running; when it ends, the comment shows the result and the input and output
+tokens summed over every command on the pull request. Configuration commands such as `/config` and `/help` are not
+tracked. The comment needs a provider that can edit comments.
+
+With `status_comment_mode = "review"` (the default) the status lives in the persistent review comment, so the pull
+request has one PR-Agent overview comment. While a command runs, a note under the review heading says so. When the
+command fails, a caution takes its place until the next command succeeds. Under the findings, a collapsed "Run
+history" lists the commands, newest first, with the model, the tokens and, with `model_prices`, the cost. When the
+comment would exceed the provider's length limit, the history is shortened to its last 10 rows and then dropped; the
+totals stay in the hidden state. The review rewrites keep the history.
+
+Review mode needs `pr_reviewer.compact_layout` and `pr_reviewer.persistent_comment`, a provider with Markdown and
+verifiable comment authorship, and a review published as a comment rather than a check run
+(`github.publish_as_check_run`). It turns off `pr_reviewer.final_update_message`, since that note would be a
+second PR-Agent comment. Otherwise, and with `status_comment_mode = "separate"`, the status is a comment of its own,
+and `pr_reviewer.final_update_message = false` drops the separate "Persistent review updated" note. An unknown mode
+value is logged and treated as `"separate"`. A repository's `.pr_agent.toml` can set the mode; a comment argument cannot.
 
 ### Cost estimate
 
