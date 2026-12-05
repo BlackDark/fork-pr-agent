@@ -49,7 +49,6 @@ from pr_agent.servers.utils import (
     push_trigger_slot,
     shared_should_process_pr_logic,
     verify_signature,
-    webhook_pr_author,
 )
 from pr_agent.telemetry.prometheus import attach_metrics_endpoint, prometheus_metrics_enabled
 
@@ -456,6 +455,18 @@ def should_process_pr_logic(body) -> bool:
 AUTOMATIC_PR_ACTIONS = ("opened", "reopened", "ready_for_review", "synchronize")
 
 
+def _payload_pr_size(body: dict) -> tuple[int | None, int | None]:
+    """Return the changed file and line counts a pull_request webhook payload carries, None when absent."""
+    pull_request = body.get("pull_request") or {}
+
+    def count(key):
+        value = pull_request.get(key)
+        return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+    files, additions, deletions = count("changed_files"), count("additions"), count("deletions")
+    return files, None if additions is None or deletions is None else additions + deletions
+
+
 async def _dispatch_request(body: dict[str, Any], event: str, action: str):
     """Return False when a command fails, preserving ignored events as completed work."""
     agent = PRAgent()
@@ -489,8 +500,7 @@ async def _dispatch_request(body: dict[str, Any], event: str, action: str):
             get_logger().debug("Request ignored: PR logic filtering")
             pull_request = body.get("pull_request") or {}
             if event == 'pull_request' and action in AUTOMATIC_PR_ACTIONS and not pull_request.get("draft"):
-                await asyncio.to_thread(publish_ignored_author_notice, pull_request.get("url"),
-                                        webhook_pr_author(body, "github"))
+                await asyncio.to_thread(publish_ignored_author_notice, pull_request.get("url"), body, "github")
             return {}
         if action != 'closed' and host_settings_unavailable():
             # Fail closed: without the host layer its exclusions would not apply.
@@ -643,7 +653,7 @@ async def _perform_auto_commands_github(commands_conf: str, agent: PRAgent, body
         get_logger().info(f"Auto feedback is disabled, skipping auto commands for PR {api_url=}")
         return
     if not should_process_pr_logic(body): # Here we already updated the configuration with the repo settings
-        await asyncio.to_thread(publish_ignored_author_notice, api_url, webhook_pr_author(body, "github"))
+        await asyncio.to_thread(publish_ignored_author_notice, api_url, body, "github")
         return {}
     commands = (
         get_pr_commands("github_app")
@@ -653,7 +663,7 @@ async def _perform_auto_commands_github(commands_conf: str, agent: PRAgent, body
     if not commands:
         get_logger().info(f"No {commands_conf} configured, skipping auto commands")
         return
-    exceeded = await asyncio.to_thread(exceeded_auto_command_limits, api_url)
+    exceeded = await asyncio.to_thread(exceeded_auto_command_limits, api_url, *_payload_pr_size(body))
     if exceeded:
         get_logger().info(f"Skipping auto commands for a large PR: {api_url=}, {exceeded=}")
         await asyncio.to_thread(publish_size_notice, api_url, exceeded)

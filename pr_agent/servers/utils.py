@@ -8,12 +8,13 @@ from collections import defaultdict
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import Any
 
 from fastapi import HTTPException
 from starlette_context import context
 
-from pr_agent.algo.auto_command_limits import exceeded_limits, render_author_notice, render_size_notice
+from pr_agent.algo.auto_command_limits import diff_size, exceeded_limits, render_author_notice, render_size_notice
 from pr_agent.algo.command_words import split_command_words
 from pr_agent.algo.comment_identity import PRCommandNoticeIdentity
 from pr_agent.algo.setting_utils import _as_bool_setting, normalize_setting_list
@@ -519,7 +520,19 @@ def _extract_pr_metadata(data: dict, provider: str | None = None):
     return title, sender, repo_full_name, labels, source_branch, target_branch
 
 
-def should_process_pr_logic(
+class PRSkipReason(StrEnum):
+    NOT_A_PULL_REQUEST = "not_a_pull_request"
+    INCLUDE_LABELS = "config.include_pr_labels"
+    REPOSITORY = "config.ignore_repositories"
+    AUTHOR = "config.ignore_pr_authors"
+    TITLE = "config.ignore_pr_title"
+    LABELS = "config.ignore_pr_labels"
+    SOURCE_BRANCH = "config.ignore_pr_source_branches"
+    TARGET_BRANCH = "config.ignore_pr_target_branches"
+    FILTER_ERROR = "filter_error"
+
+
+def pr_skip_reason(
     data: dict | None = None,
     *,
     provider: str | None = None,
@@ -531,7 +544,7 @@ def should_process_pr_logic(
     target_branch: str | None = None,
     check_include_labels: bool = True,
     raise_on_error: bool = False,
-) -> bool:
+) -> PRSkipReason | None:
     """Determine whether a pull/merge request should be processed based on configuration.
 
     Evaluates PR selection and ignore rules configured in settings:
@@ -550,15 +563,15 @@ def should_process_pr_logic(
     the caller must recheck the effective policy afterwards.
 
     When `raise_on_error` is True, exceptions raised during filtering are re-raised so callers
-    can distinguish error fallbacks from successful evaluations. Otherwise, returns True.
+    can distinguish error fallbacks from successful evaluations. Otherwise, returns None.
 
-    Returns True if the PR should be processed, False if it should be ignored.
+    Returns None if the PR should be processed, else the rule that excludes it.
     """
     try:
         if data is not None:
             extracted = _extract_pr_metadata(data, provider=provider)
             if extracted is None:
-                return False
+                return PRSkipReason.NOT_A_PULL_REQUEST
             ext_title, ext_sender, ext_repo, ext_labels, ext_source, ext_target = extracted
             if title is None:
                 title = ext_title
@@ -586,7 +599,7 @@ def should_process_pr_logic(
                 if (not isinstance(labels, Sequence) or isinstance(labels, (str, bytes))
                         or not any(label in include_pr_labels for label in labels)):
                     get_logger().info("Skipping PR without a valid label in config.include_pr_labels")
-                    return False
+                    return PRSkipReason.INCLUDE_LABELS
 
         regex_budget = UserRegexBudget()
 
@@ -597,21 +610,21 @@ def should_process_pr_logic(
                 get_logger().info(
                     f"Ignoring PR from repository '{repo_full_name}' due to 'config.ignore_repositories' setting"
                 )
-                return False
+                return PRSkipReason.REPOSITORY
 
         # Ignore PRs from specific users
         ignore_pr_users = _ignore_patterns(get_settings().get("CONFIG.IGNORE_PR_AUTHORS", []))
         if sender and ignore_pr_users:
             if _matches_any(ignore_pr_users, sender, regex_budget, "config.ignore_pr_authors"):
                 get_logger().info(f"Ignoring PR from user '{sender}' due to 'config.ignore_pr_authors' setting")
-                return False
+                return PRSkipReason.AUTHOR
 
         # Ignore PRs with specific titles
         if title:
             ignore_pr_title_re = _ignore_patterns(get_settings().get("CONFIG.IGNORE_PR_TITLE", []))
             if ignore_pr_title_re and _matches_any(ignore_pr_title_re, title, regex_budget, "config.ignore_pr_title"):
                 get_logger().info(f"Ignoring PR with title '{title}' due to config.ignore_pr_title setting")
-                return False
+                return PRSkipReason.TITLE
 
         # Ignore PRs with specific labels
         ignore_pr_labels = _ignore_patterns(get_settings().get("CONFIG.IGNORE_PR_LABELS", []))
@@ -619,7 +632,7 @@ def should_process_pr_logic(
             if any(label in ignore_pr_labels for label in labels):
                 labels_str = ", ".join(labels)
                 get_logger().info(f"Ignoring PR with labels '{labels_str}' due to config.ignore_pr_labels settings")
-                return False
+                return PRSkipReason.LABELS
 
         # Ignore PRs with specific source or target branches
         ignore_pr_source_branches = _ignore_patterns(get_settings().get("CONFIG.IGNORE_PR_SOURCE_BRANCHES", []))
@@ -630,59 +643,66 @@ def should_process_pr_logic(
                 get_logger().info(
                     f"Ignoring PR with source branch '{source_branch}' due to config.ignore_pr_source_branches settings"
                 )
-                return False
+                return PRSkipReason.SOURCE_BRANCH
             if target_branch and _matches_any(
                     ignore_pr_target_branches, target_branch, regex_budget, "config.ignore_pr_target_branches"):
                 get_logger().info(
                     f"Ignoring PR with target branch '{target_branch}' due to config.ignore_pr_target_branches settings"
                 )
-                return False
+                return PRSkipReason.TARGET_BRANCH
     except Exception as e:
         get_logger().error(f"Failed 'should_process_pr_logic': {e}")
         if raise_on_error:
             raise
         # An opt-in allowlist must not be bypassed by malformed webhook metadata.
         if check_include_labels and get_include_pr_labels():
-            return False
-        return True
-    return True
+            return PRSkipReason.FILTER_ERROR
+        return None
+    return None
 
 
-def webhook_pr_author(data: dict, provider: str) -> str:
-    """Return the PR author login that should_process_pr_logic checks, or "" when the payload has none."""
-    extracted = _extract_pr_metadata(data, provider=provider)
-    return extracted[1] if extracted else ""
-
-
-def ignored_author(sender: str) -> bool:
-    """Whether config.ignore_pr_authors matches the PR author."""
-    patterns = _ignore_patterns(get_settings().get("CONFIG.IGNORE_PR_AUTHORS", []))
-    if not sender or not patterns:
-        return False
-    return _matches_any(patterns, sender, UserRegexBudget(), "config.ignore_pr_authors")
+def should_process_pr_logic(data: dict | None = None, **kwargs) -> bool:
+    """Whether the PR passes every selection and ignore rule; see pr_skip_reason."""
+    return pr_skip_reason(data, **kwargs) is None
 
 
 def _int_setting(name: str, default: int) -> int:
+    value = get_settings().get(name, default)
+    if isinstance(value, bool):
+        return default
     try:
-        return int(get_settings().get(name, default))
+        return int(value)
     except (TypeError, ValueError):
         return default
 
 
-def exceeded_auto_command_limits(api_url: str) -> dict | None:
-    """Return the size limits the PR exceeds, or None when it is within them or cannot be measured."""
+def _measure_pr(api_url: str) -> tuple[int | None, int | None]:
+    # Imported here because pr_agent.git_providers imports this module.
+    from pr_agent.git_providers import get_git_provider_with_context
+    try:
+        # The unfiltered file list carries no file contents; get_diff_files would fetch contents that the
+        # first command fetches again after its per-command cache reset.
+        return diff_size(get_git_provider_with_context(pr_url=api_url).get_verdict_diff_files())
+    except Exception as e:
+        get_logger().warning(f"Cannot measure the PR size, automatic commands run: {api_url=}, error: {e}")
+        return None, None
+
+
+def exceeded_auto_command_limits(api_url: str, files: int | None = None, lines: int | None = None) -> dict | None:
+    """Return the size limits the PR exceeds, or None when it is within them or cannot be measured.
+
+    `files` and `lines` are counts the caller already has, such as a webhook payload's; the provider
+    is asked only for a count that an enabled limit needs and the caller lacks.
+    """
     max_files = _int_setting("CONFIG.AUTO_COMMANDS_MAX_FILES", 100)
     max_lines = _int_setting("CONFIG.AUTO_COMMANDS_MAX_CHANGED_LINES", 3000)
     if max_files <= 0 and max_lines <= 0:
         return None
-    # Imported here because pr_agent.git_providers imports this module.
-    from pr_agent.git_providers import get_git_provider_with_context
-    try:
-        diff_files = get_git_provider_with_context(pr_url=api_url).get_diff_files()
-    except Exception as e:
-        get_logger().warning(f"Cannot measure the PR size, automatic commands run: {api_url=}, error: {e}")
-        return None
-    return exceeded_limits(diff_files, max_files, max_lines)
+    if (max_files > 0 and files is None) or (max_lines > 0 and lines is None):
+        measured_files, measured_lines = _measure_pr(api_url)
+        files = measured_files if files is None else files
+        lines = measured_lines if lines is None else lines
+    return exceeded_limits(files, lines, max_files, max_lines)
 
 
 def publish_auto_skip_notice(api_url: str, body: str) -> None:
@@ -705,9 +725,18 @@ def publish_size_notice(api_url: str, exceeded: dict) -> None:
     publish_auto_skip_notice(api_url, render_size_notice(exceeded))
 
 
-def publish_ignored_author_notice(api_url: str | None, sender: str) -> None:
-    if api_url and ignored_author(sender):
-        publish_auto_skip_notice(api_url, render_author_notice(sender))
+def publish_ignored_author_notice(api_url: str | None, data: dict, provider: str, author: str | None = None) -> None:
+    """Post the author notice when config.ignore_pr_authors is the rule that excludes the PR.
+
+    Pass `author` when the payload cannot name the PR author, as on a GitLab update by another user.
+    """
+    if not api_url or auto_feedback_disabled():
+        return
+    if author is None:
+        extracted = _extract_pr_metadata(data, provider=provider)
+        author = extracted[1] if extracted else ""
+    if author and pr_skip_reason(data, provider=provider, sender=author) is PRSkipReason.AUTHOR:
+        publish_auto_skip_notice(api_url, render_author_notice(author))
 
 
 # Re-export should_process_pr_logic for direct server imports

@@ -8,13 +8,17 @@ def _over(value: int | None, limit: int) -> bool:
     return limit > 0 and value is not None and value > limit
 
 
-def exceeded_limits(diff_files, max_files: int, max_lines: int) -> dict | None:
-    """Return the counts and limits when the diff exceeds a limit, else None.
-
-    A limit of 0 or less is disabled. A count that cannot be determined never triggers its limit.
-    """
+def diff_size(diff_files) -> tuple[int | None, int | None]:
+    """Return the changed file and line counts of a diff, None for a count that cannot be determined."""
     files = len(diff_files) if isinstance(diff_files, (list, tuple)) else None
-    lines = count_changed_lines(diff_files)
+    return files, count_changed_lines(diff_files)
+
+
+def exceeded_limits(files: int | None, lines: int | None, max_files: int, max_lines: int) -> dict | None:
+    """Return the counts and limits when a count exceeds its limit, else None.
+
+    A limit of 0 or less is disabled. A count that cannot be determined (None) never triggers its limit.
+    """
     if not (_over(files, max_files) or _over(lines, max_lines)):
         return None
     return {"files": files, "max_files": max_files, "lines": lines, "max_lines": max_lines}

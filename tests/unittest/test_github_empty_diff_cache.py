@@ -141,8 +141,7 @@ async def test_auto_commands_rebuild_diff_without_check_runs(monkeypatch, comman
     assert [[file.filename for file in diff] for diff in results] == expected
     assert caches_before_command == [(None, None), (None, None)]
     assert results[0] is not results[1]
-    # One fetch for the size limit check, then one per command.
-    assert provider.get_files.call_count == 3
+    assert provider.get_files.call_count == 2
     provider.repo_obj.compare.assert_not_called()
     provider.pr.get_files.assert_called_once_with()
 

@@ -9,10 +9,11 @@ from unittest import mock
 import httpx
 import pytest
 
-from pr_agent.algo.auto_command_limits import exceeded_limits
+from pr_agent.algo.auto_command_limits import diff_size, exceeded_limits, render_size_notice
 from pr_agent.algo.comment_identity import PRCommandNoticeIdentity
 from pr_agent.config_loader import get_settings
 from pr_agent.git_providers.git_provider import GitProvider
+from pr_agent.identity_providers.identity_provider import Eligibility
 from pr_agent.servers import github_app, gitlab_webhook
 from tests.unittest._settings_helpers import restore_settings, snapshot_settings
 
@@ -28,7 +29,12 @@ SETTING_KEYS = [
     "CONFIG.IGNORE_PR_LABELS",
     "GITLAB.URL",
     "GITHUB_APP.FEEDBACK_ON_DRAFT_PR",
+    "GITHUB_APP.PUSH_COMMANDS",
+    "GITLAB.FEEDBACK_ON_DRAFT_PR",
+    "GITLAB.PR_COMMANDS",
     "CONFIG.DISABLE_AUTO_FEEDBACK",
+    "CONFIG.IGNORE_REPOSITORIES",
+    "CONFIG.INCLUDE_PR_LABELS",
 ]
 
 
@@ -43,9 +49,27 @@ class FakeProvider(GitProvider):
     def __init__(self, files):
         self.files = files
         self.comments = []
+        self.size_reads = 0
+        self.author = None
+        self.size_error = None
+        self.publish_error = None
 
     def get_diff_files(self):
+        raise AssertionError("the size check must not fetch the full diff")
+
+    def get_verdict_diff_files(self):
+        self.size_reads += 1
+        if self.size_error:
+            raise self.size_error
         return self.files
+
+    def get_request_policy_metadata(self, required_fields):
+        return {"sender": self.author}
+
+    def publish_persistent_comment_full(self, *args, **kwargs):
+        if self.publish_error:
+            raise self.publish_error
+        return super().publish_persistent_comment_full(*args, **kwargs)
 
     def get_issue_comments(self):
         return list(self.comments)
@@ -80,7 +104,7 @@ class RecordingAgent:
     def __init__(self):
         self.commands = []
 
-    async def handle_request(self, api_url, command, notify=None):
+    async def handle_request(self, api_url, command, notify=None, **kwargs):
         self.commands.append(command)
         return True
 
@@ -96,6 +120,9 @@ def settings():
     settings.set("CONFIG.IGNORE_PR_TITLE", [])
     settings.set("CONFIG.IGNORE_PR_LABELS", [])
     settings.set("CONFIG.DISABLE_AUTO_FEEDBACK", False)
+    settings.set("CONFIG.IGNORE_REPOSITORIES", [])
+    settings.set("CONFIG.INCLUDE_PR_LABELS", [])
+    settings.set("GITLAB.FEEDBACK_ON_DRAFT_PR", False)
     yield settings
     restore_settings(snapshot)
 
@@ -121,17 +148,26 @@ def provider(settings, monkeypatch):
     (_files(1, lines_per_file=10**6), 0, 0, None),
 ])
 def test_exceeded_limits_reports_only_a_limit_that_is_passed(files, max_files, max_lines, expected):
-    assert exceeded_limits(files, max_files, max_lines) == expected
+    assert exceeded_limits(*diff_size(files), max_files, max_lines) == expected
 
 
 def test_uncountable_lines_do_not_trigger_the_line_limit():
     unmeasured = [SimpleNamespace(filename="big.bin", num_plus_lines=-1, num_minus_lines=-1)]
 
-    assert exceeded_limits(unmeasured, 100, 3000) is None
+    assert exceeded_limits(*diff_size(unmeasured), 100, 3000) is None
 
 
 def test_unavailable_file_list_does_not_trigger_the_file_limit():
-    assert exceeded_limits(None, 100, 3000) is None
+    assert exceeded_limits(*diff_size(None), 100, 3000) is None
+
+
+def test_both_limits_exceeded_are_named_in_one_sentence():
+    notice = render_size_notice(exceeded_limits(319, 8412, 100, 3000))
+
+    assert notice == (
+        "> [!IMPORTANT]\n> Automatic review skipped: this PR changes **319 files** (limit 100) and "
+        "**8,412 lines** (limit 3,000). Comment `/review` to review it anyway, or split the PR."
+    )
 
 
 # ---------------------------------------------------------------- GitLab: automatic commands
@@ -149,6 +185,13 @@ def _mr_data(author="alice", title="Add feature", action="open", oldrev=None, au
         },
         "labels": [],
     }
+
+
+def _collaborator_push():
+    """A push by carol to an MR that bot-user (id 5) authored; the payload names only the actor."""
+    data = _mr_data(author="carol", action="update", oldrev="abc", author_id=9)
+    data["object_attributes"]["author_id"] = 5
+    return data
 
 
 async def _auto_gitlab(agent, data=None):
@@ -250,6 +293,81 @@ async def test_title_exclusion_stays_silent(provider, settings):
     assert provider.comments == []
 
 
+async def test_gitlab_without_configured_commands_neither_measures_nor_posts(provider, settings):
+    settings.set("GITLAB.PR_COMMANDS", [])
+    provider.files = _files(101)
+    agent = RecordingAgent()
+
+    await _auto_gitlab(agent)
+
+    assert agent.commands == []
+    assert provider.size_reads == 0
+    assert provider.comments == []
+
+
+async def test_gitlab_size_check_reads_the_file_list_once_and_not_the_full_diff(provider):
+    agent = RecordingAgent()
+
+    await _auto_gitlab(agent)
+
+    assert len(agent.commands) == 2
+    assert provider.size_reads == 1
+
+
+async def test_boolean_limit_falls_back_to_the_default(provider, settings):
+    settings.set("CONFIG.AUTO_COMMANDS_MAX_FILES", True)
+    provider.files = _files(3)
+    agent = RecordingAgent()
+
+    await _auto_gitlab(agent)
+
+    assert len(agent.commands) == 2
+    assert provider.comments == []
+
+
+async def test_unmeasurable_mr_runs_its_commands(provider):
+    provider.size_error = RuntimeError("GitLab unavailable")
+    agent = RecordingAgent()
+
+    await _auto_gitlab(agent)
+
+    assert len(agent.commands) == 2
+    assert provider.comments == []
+
+
+async def test_failed_notice_still_skips_the_oversized_mr(provider):
+    provider.files = _files(101)
+    provider.publish_error = RuntimeError("GitLab unavailable")
+    agent = RecordingAgent()
+
+    await _auto_gitlab(agent)
+
+    assert agent.commands == []
+
+
+async def test_repository_exclusion_hides_the_author_notice(provider, settings):
+    settings.set("CONFIG.IGNORE_PR_AUTHORS", ["bot-user"])
+    settings.set("CONFIG.IGNORE_REPOSITORIES", ["org/repo"])
+    agent = RecordingAgent()
+
+    await _auto_gitlab(agent, _mr_data(author="bot-user"))
+
+    assert agent.commands == []
+    assert provider.comments == []
+
+
+async def test_collaborator_push_to_an_ignored_authors_mr_names_the_real_author(provider, settings, monkeypatch):
+    settings.set("CONFIG.IGNORE_PR_AUTHORS", ["bot-user"])
+    monkeypatch.setattr(gitlab_webhook, "get_git_provider_with_context", lambda **_: provider)
+    provider.author = "bot-user"
+    agent = RecordingAgent()
+
+    await _auto_gitlab(agent, _collaborator_push())
+
+    assert agent.commands == []
+    assert "PRs by **bot-user** are excluded" in provider.notices()[0]
+
+
 # ---------------------------------------------------------------- GitLab: webhook prefilter
 
 
@@ -338,6 +456,60 @@ async def test_comment_event_by_an_ignored_author_posts_no_notice(webhook, provi
     assert provider.comments == []
 
 
+async def test_ignored_author_on_a_draft_mr_posts_nothing(webhook, provider, settings):
+    settings.set("CONFIG.IGNORE_PR_AUTHORS", ["bot-user"])
+    data = _mr_data(author="bot-user", author_id=5)
+    data["object_attributes"]["draft"] = True
+
+    await _post(data)
+
+    assert provider.comments == []
+
+
+async def test_ignored_author_on_a_draft_mr_with_draft_feedback_posts_the_notice(webhook, provider, settings):
+    settings.set("CONFIG.IGNORE_PR_AUTHORS", ["bot-user"])
+    settings.set("GITLAB.FEEDBACK_ON_DRAFT_PR", True)
+    data = _mr_data(author="bot-user", author_id=5)
+    data["object_attributes"]["draft"] = True
+
+    await _post(data)
+
+    assert len(provider.notices()) == 1
+
+
+async def test_reviewer_update_by_an_ignored_author_posts_nothing(webhook, provider, settings):
+    settings.set("CONFIG.IGNORE_PR_AUTHORS", ["bot-user"])
+    data = _mr_data(author="bot-user", action="update", author_id=5)
+    data["changes"] = {"reviewers": {"previous": [], "current": [{"id": 99}]}}
+
+    await _post(data)
+
+    assert provider.comments == []
+
+
+async def test_collaborator_push_in_the_prefilter_names_the_real_author(webhook, provider, settings, monkeypatch):
+    settings.set("CONFIG.IGNORE_PR_AUTHORS", ["bot-user"])
+    monkeypatch.setattr(gitlab_webhook, "get_git_provider", lambda: lambda url: provider)
+    provider.author = "bot-user"
+
+    await _post(_collaborator_push())
+
+    assert webhook.commands == []
+    assert "PRs by **bot-user** are excluded" in provider.notices()[0]
+
+
+async def test_mr_event_without_a_username_posts_no_author_notice(webhook, provider, settings):
+    settings.set("CONFIG.IGNORE_PR_AUTHORS", ["unknown"])
+    settings.set("CONFIG.IGNORE_PR_TITLE", ["WIP"])
+    data = _mr_data(title="WIP: add feature")
+    del data["user"]["username"]
+
+    await _post(data)
+
+    assert webhook.commands == []
+    assert provider.comments == []
+
+
 # ---------------------------------------------------------------- GitHub App
 
 
@@ -402,4 +574,104 @@ async def test_github_ignored_author_on_a_draft_pr_posts_nothing(github_provider
 
     await github_app._dispatch_request(body, "pull_request", "opened")
 
+    assert github_provider.comments == []
+
+
+def _sized(body, files, lines=10):
+    body["pull_request"].update(changed_files=files, additions=lines, deletions=0)
+    return body
+
+
+async def test_github_payload_counts_skip_without_reading_the_provider(github_provider):
+    agent = RecordingAgent()
+
+    await github_app._perform_auto_commands_github("pr_commands", agent, _sized(_pr_body(), 319), PR_URL, {})
+
+    assert agent.commands == []
+    assert github_provider.size_reads == 0
+    assert "**319 files** (limit 100)" in github_provider.notices()[0]
+
+
+async def test_github_payload_counts_under_the_limits_run_without_reading_the_provider(github_provider):
+    agent = RecordingAgent()
+
+    await github_app._perform_auto_commands_github("pr_commands", agent, _sized(_pr_body(), 5), PR_URL, {})
+
+    assert agent.commands == ["/review"]
+    assert github_provider.size_reads == 0
+    assert github_provider.comments == []
+
+
+async def test_github_second_push_edits_the_existing_notice(github_provider, settings):
+    settings.set("GITHUB_APP.PUSH_COMMANDS", ["/review"])
+    agent = RecordingAgent()
+
+    for files in (319, 320):
+        await github_app._perform_auto_commands_github(
+            "push_commands", agent, _sized(_pr_body(), files), PR_URL, {})
+
+    assert agent.commands == []
+    assert len(github_provider.comments) == 1
+    assert "**320 files**" in github_provider.comments[0]["body"]
+
+
+async def test_github_failed_notice_does_not_crash_the_skip(github_provider):
+    github_provider.publish_error = RuntimeError("GitHub unavailable")
+    agent = RecordingAgent()
+
+    await github_app._perform_auto_commands_github("pr_commands", agent, _sized(_pr_body(), 319), PR_URL, {})
+
+    assert agent.commands == []
+
+
+async def test_github_failed_author_notice_does_not_crash_the_webhook(github_provider, settings):
+    settings.set("CONFIG.IGNORE_PR_AUTHORS", ["bot-user"])
+    github_provider.publish_error = RuntimeError("GitHub unavailable")
+
+    assert await github_app._dispatch_request(_pr_body(author="bot-user"), "pull_request", "opened") == {}
+
+
+async def test_github_skip_notice_off_silences_the_author_notice(github_provider, settings):
+    settings.set("CONFIG.IGNORE_PR_AUTHORS", ["bot-user"])
+    settings.set("CONFIG.AUTO_COMMANDS_SKIP_NOTICE", False)
+
+    await github_app._dispatch_request(_pr_body(author="bot-user"), "pull_request", "opened")
+
+    assert github_provider.comments == []
+
+
+@pytest.mark.parametrize("other_rule", [
+    ("CONFIG.IGNORE_REPOSITORIES", ["org/repo"]),
+    ("CONFIG.INCLUDE_PR_LABELS", ["pr-agent"]),
+    ("CONFIG.DISABLE_AUTO_FEEDBACK", True),
+])
+async def test_github_author_notice_needs_the_author_rule_to_be_the_reason(github_provider, settings, other_rule):
+    settings.set("CONFIG.IGNORE_PR_AUTHORS", ["bot-user"])
+    settings.set(*other_rule)
+
+    await github_app._dispatch_request(_pr_body(author="bot-user"), "pull_request", "opened")
+
+    assert github_provider.comments == []
+
+
+@pytest.mark.parametrize("ignored_authors,size", [([], 319), (["bot-user"], 5)])
+async def test_github_review_comment_runs_without_a_notice(github_provider, settings, monkeypatch, ignored_authors,
+                                                           size):
+    settings.set("CONFIG.IGNORE_PR_AUTHORS", ignored_authors)
+    github_provider.files = _files(size)
+    agent = RecordingAgent()
+    monkeypatch.setattr(github_app, "PRAgent", lambda: agent)
+    monkeypatch.setattr(github_app, "get_identity_provider", lambda: SimpleNamespace(
+        verify_eligibility=lambda *_: Eligibility.ELIGIBLE))
+    body = {
+        "action": "created",
+        "sender": {"login": "bot-user", "type": "User", "id": 1},
+        "repository": {"full_name": "org/repo"},
+        "issue": {"pull_request": {"url": PR_URL}},
+        "comment": {"body": "/review", "id": 3},
+    }
+
+    await github_app._dispatch_request(body, "issue_comment", "created")
+
+    assert agent.commands == ["/review"]
     assert github_provider.comments == []
