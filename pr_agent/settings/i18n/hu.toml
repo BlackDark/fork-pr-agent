@@ -88,3 +88,9 @@ ai_calls = "AI-hívások"
 estimated_cost = "Becsült API-költség"
 cost_unavailable = "nem érhető el (egyetlen hívás költségét sem lehetett kiszámítani)"
 cost_partial = "részleges: a sikeres hívások közül {priced} hívás költségét számítottuk ki; a sikeres hívások teljes száma: {calls}"
+
+[status_comment]
+cost_column = "Cost"
+cost_unknown = "n/a"
+cost_total = "· ≈ {cost}"
+cost_total_lower_bound = "· ≥ {cost}"

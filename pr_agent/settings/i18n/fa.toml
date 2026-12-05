@@ -88,3 +88,9 @@ ai_calls = "فراخوانی‌های هوش مصنوعی"
 estimated_cost = "هزینهٔ برآوردی API"
 cost_unavailable = "نامشخص (محاسبهٔ هزینهٔ هیچ فراخوانی ممکن نبود)"
 cost_partial = "جزئی: تعداد فراخوانی‌های موفق با هزینهٔ محاسبه‌شده — {priced}؛ تعداد کل فراخوانی‌های موفق — {calls}"
+
+[status_comment]
+cost_column = "Cost"
+cost_unknown = "n/a"
+cost_total = "· ≈ {cost}"
+cost_total_lower_bound = "· ≥ {cost}"

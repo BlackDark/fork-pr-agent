@@ -88,3 +88,9 @@ ai_calls = "Lượt gọi AI"
 estimated_cost = "Chi phí API ước tính"
 cost_unavailable = "không có (không tính được chi phí cho bất kỳ lượt gọi nào)"
 cost_partial = "một phần: đã tính chi phí cho {priced} trong tổng số {calls} lượt gọi thành công"
+
+[status_comment]
+cost_column = "Cost"
+cost_unknown = "n/a"
+cost_total = "· ≈ {cost}"
+cost_total_lower_bound = "· ≥ {cost}"

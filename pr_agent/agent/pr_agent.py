@@ -225,12 +225,16 @@ _STATUS_TRACKED_COMMANDS = frozenset({
 
 def _record_status_result(git_provider, action: str) -> None:
     details = get_run_details()
+    known_cost = getattr(details, "table_cost_usd", None)
+    cost_usd = known_cost if getattr(details, "table_cost_complete", False) else None
     status_comment.update(git_provider, lambda state: status_comment.record_result(
         state, action, ok=not command_failed(),
         input_tokens=getattr(details, "prompt_tokens", 0),
         output_tokens=getattr(details, "completion_tokens", 0),
         calls=getattr(details, "num_ai_calls", 0),
         model=getattr(details, "model_used", None),
+        cost_usd=cost_usd,
+        partial_cost_usd=known_cost,
     ))
 
 

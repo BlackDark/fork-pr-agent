@@ -88,3 +88,9 @@ ai_calls = "AI 호출 횟수"
 estimated_cost = "예상 API 비용"
 cost_unavailable = "확인 불가(비용을 계산할 수 있는 호출이 없음)"
 cost_partial = "일부만 계산: 성공한 호출 {calls}회 중 {priced}회의 비용 계산됨"
+
+[status_comment]
+cost_column = "Cost"
+cost_unknown = "n/a"
+cost_total = "· ≈ {cost}"
+cost_total_lower_bound = "· ≥ {cost}"

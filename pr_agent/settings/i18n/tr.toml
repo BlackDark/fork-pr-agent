@@ -88,3 +88,9 @@ ai_calls = "Yapay zekâ çağrıları"
 estimated_cost = "Tahmini API maliyeti"
 cost_unavailable = "kullanılamıyor (hiçbir çağrının maliyeti hesaplanamadı)"
 cost_partial = "kısmi: {calls} başarılı çağrının {priced} tanesinin maliyeti hesaplandı"
+
+[status_comment]
+cost_column = "Cost"
+cost_unknown = "n/a"
+cost_total = "· ≈ {cost}"
+cost_total_lower_bound = "· ≥ {cost}"

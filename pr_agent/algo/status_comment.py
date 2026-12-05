@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import base64
 import json
+from collections.abc import Mapping
 from datetime import UTC, datetime
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from pr_agent.algo.comment_identity import PRStatusIdentity
+from pr_agent.algo.i18n import t
 from pr_agent.algo.setting_utils import _as_bool_setting
 from pr_agent.config_loader import get_bot_display_name, get_settings
 from pr_agent.log import get_logger
@@ -55,7 +58,42 @@ def parse_state(body: str) -> dict:
     for key in ("input", "output", "calls"):
         if not isinstance(totals.get(key), int) or totals[key] < 0:
             return _empty_state()
+    if not _valid_cost_totals(totals):
+        return _empty_state()
     return state
+
+
+def _valid_cost_totals(totals: dict) -> bool:
+    if "cost" in totals and _money(totals["cost"]) is None:
+        return False
+    return "cost_complete" not in totals or isinstance(totals["cost_complete"], bool)
+
+
+def _money(value) -> Decimal | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        amount = Decimal(value)
+    except InvalidOperation:
+        return None
+    return amount if amount.is_finite() and amount >= 0 else None
+
+
+def _format_cost(cost: Decimal) -> str:
+    """Two decimals, or as many as show one significant digit of a small amount."""
+    if cost <= 0:
+        return "$0.00"
+    places = max(2, -cost.adjusted())
+    return f"${cost.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP):f}"
+
+
+def _price_table_configured() -> bool:
+    prices = get_settings().get("config.model_prices", {})
+    if isinstance(prices, Mapping):
+        return bool(prices)
+    if prices is not None:
+        get_logger().warning(f"config.model_prices must be a table, got {type(prices).__name__}; showing no cost")
+    return False
 
 
 def _encode_state(state: dict) -> str:
@@ -73,19 +111,69 @@ def mark_running(state: dict, command: str) -> dict:
     return state
 
 
+def _add_cost(state: dict, cost_usd: Decimal | None, partial_cost_usd: Decimal | None) -> None:
+    totals = state["totals"]
+    # A total starts out complete only when no earlier command lacks a cost, since those cannot be priced now.
+    totals.setdefault("cost", "0")
+    totals.setdefault("cost_complete", not state["commands"])
+    if cost_usd is None:
+        totals["cost_complete"] = False
+    known_cost = cost_usd if cost_usd is not None else partial_cost_usd
+    if known_cost is not None:
+        totals["cost"] = str(_money(totals["cost"]) + known_cost)
+
+
 def record_result(state: dict, command: str, ok: bool, input_tokens: int, output_tokens: int, calls: int,
-                  model: str | None) -> dict:
+                  model: str | None, cost_usd: Decimal | None = None,
+                  partial_cost_usd: Decimal | None = None) -> dict:
+    """Append one command's result. ``cost_usd`` is None when a call of the command was not priced; the row then
+    shows n/a, and ``partial_cost_usd``, the priced part, still adds to the total as a lower bound."""
     state["running"] = None
     totals = state["totals"]
     totals["input"] += max(int(input_tokens or 0), 0)
     totals["output"] += max(int(output_tokens or 0), 0)
     totals["calls"] += max(int(calls or 0), 0)
+    _add_cost(state, cost_usd, partial_cost_usd)
     state["commands"].append({
         "command": command, "ok": bool(ok), "at": _now(),
         "input": int(input_tokens or 0), "output": int(output_tokens or 0), "model": model or "",
+        "cost": None if cost_usd is None else str(cost_usd),
     })
     del state["commands"][:-_MAX_HISTORY]
     return state
+
+
+def _total_cost_text(totals: dict) -> str:
+    if "cost" not in totals:
+        return ""
+    cost = _format_cost(_money(totals["cost"]) or Decimal(0))
+    if totals.get("cost_complete"):
+        return " " + t("status_comment.cost_total", cost=cost)
+    return " " + t("status_comment.cost_total_lower_bound", cost=cost)
+
+
+def _history_table(commands: list, show_cost: bool) -> list[str]:
+    header = ["Command", "Result", "When", "Tokens in / out", "Model"]
+    if show_cost:
+        header.append(t("status_comment.cost_column"))
+    lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
+    for entry in reversed(commands):
+        cells = [
+            f"`/{entry.get('command', '')}`",
+            "✅" if entry.get("ok") else "❌",
+            entry.get("at", ""),
+            f"{entry.get('input', 0):,} / {entry.get('output', 0):,}",
+            entry.get("model", ""),
+        ]
+        if show_cost:
+            cells.append(_entry_cost_text(entry))
+        lines.append("| " + " | ".join(cells) + " |")
+    return lines
+
+
+def _entry_cost_text(entry: dict) -> str:
+    cost = _money(entry.get("cost"))
+    return _format_cost(cost) if cost is not None else t("status_comment.cost_unknown")
 
 
 def render(state: dict) -> str:
@@ -101,16 +189,13 @@ def render(state: dict) -> str:
     else:
         lines.append("Idle")
     totals = state["totals"]
+    show_cost = _price_table_configured()
+    cost_text = _total_cost_text(totals) if show_cost else ""
     lines += ["", f"**Tokens on this merge request:** {totals['input']:,} in / {totals['output']:,} out "
-                  f"({totals['input'] + totals['output']:,} total) in {totals['calls']:,} AI call(s)"]
+                  f"({totals['input'] + totals['output']:,} total) in {totals['calls']:,} AI call(s){cost_text}"]
     if state.get("commands"):
         lines += ["", "<details><summary>Command history</summary>", "",
-                  "| Command | Result | When | Tokens in / out | Model |", "|---|---|---|---|---|"]
-        for entry in reversed(state["commands"]):
-            lines.append(
-                f"| `/{entry.get('command', '')}` | {'✅' if entry.get('ok') else '❌'} | {entry.get('at', '')} "
-                f"| {entry.get('input', 0):,} / {entry.get('output', 0):,} | {entry.get('model', '')} |")
-        lines += ["", "</details>"]
+                  *_history_table(state["commands"], show_cost), "", "</details>"]
     lines += ["", _encode_state(state)]
     return "\n".join(lines) + "\n"
 

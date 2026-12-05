@@ -88,3 +88,9 @@ ai_calls = "จำนวนครั้งที่เรียก AI"
 estimated_cost = "ค่าใช้จ่าย API โดยประมาณ"
 cost_unavailable = "ไม่มีข้อมูล (ไม่สามารถคำนวณค่าใช้จ่ายของการเรียกใดได้)"
 cost_partial = "บางส่วน: คำนวณค่าใช้จ่ายแล้ว {priced} ครั้ง จากการเรียกที่สำเร็จทั้งหมด {calls} ครั้ง"
+
+[status_comment]
+cost_column = "Cost"
+cost_unknown = "n/a"
+cost_total = "· ≈ {cost}"
+cost_total_lower_bound = "· ≥ {cost}"

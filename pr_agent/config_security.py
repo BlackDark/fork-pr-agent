@@ -146,6 +146,8 @@ REPO_HOST_ONLY_KEYS_BY_SECTION = {
         "enable_custom_labels",
         "is_auto_command",
         "global_settings_repo",
+        # model_prices sets the cost the status comment reports, so only the host chooses the prices.
+        "model_prices",
         "use_group_settings_file",
         "http_request_timeout",
         "repo_context_max_sibling_files",
@@ -213,6 +215,7 @@ CLI_HOST_ONLY_KEYS_BY_SECTION = {
         "enable_custom_labels",
         "fallback_models",
         "include_pr_labels",
+        "model_prices",
         "num_retries",
         "output_relevant_configurations",
         "reasoning_effort",

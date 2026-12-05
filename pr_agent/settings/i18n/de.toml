@@ -88,3 +88,9 @@ ai_calls = "KI-Aufrufe"
 estimated_cost = "Geschätzte API-Kosten"
 cost_unavailable = "nicht verfügbar (Kosten konnten für keinen Aufruf berechnet werden)"
 cost_partial = "teilweise: Kosten für {priced} von {calls} erfolgreichen Aufrufen berechnet"
+
+[status_comment]
+cost_column = "Cost"
+cost_unknown = "n/a"
+cost_total = "· ≈ {cost}"
+cost_total_lower_bound = "· ≥ {cost}"
