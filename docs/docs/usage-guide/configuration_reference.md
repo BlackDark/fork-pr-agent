@@ -382,6 +382,7 @@ See [GitHub](../installation/github.md#run-as-a-github-app).
 | `try_fix_invalid_inline_comments` | true |  |
 | `ignore_bot_pr` | true |  |
 | `publish_as_check_run` | false | when true, publish review/description output as GitHub Checks instead of PR comments |
+| `auto_resolve_fixed_inline_threads` | false | Resolve PR-Agent's own inline thread of a finding a later /review marks fixed. Needs `contents: write`; see review.md. |
 
 
 ## `[github_action_config]` {#github_action_config}
