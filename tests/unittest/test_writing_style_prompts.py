@@ -1,4 +1,4 @@
-"""Writing-style block in the /review, /describe, /ask and /ask_line system prompts."""
+"""Writing-style block in the /review, /describe (also its large-PR prompts), /ask and /ask_line system prompts."""
 
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -14,6 +14,7 @@ from pr_agent.config_security import is_repo_host_only_key
 from tests.unittest._settings_helpers import restore_settings, snapshot_settings
 
 STYLE_MARKER = "Writing style (Simplified Technical English):"
+STYLE_BLOCK = "{% if writing_style %}\n\n{{ writing_style }}{% endif %}"
 
 
 def _provider():
@@ -65,6 +66,10 @@ def _render_system(template, variables):
 COMMANDS = [
     pytest.param(_build_reviewer, lambda: get_settings().pr_review_prompt.system, id="review"),
     pytest.param(_build_description, lambda: get_settings().pr_description_prompt.system, id="describe"),
+    pytest.param(_build_description, lambda: get_settings().pr_description_only_files_prompts.system,
+                 id="describe_large_pr_files"),
+    pytest.param(_build_description, lambda: get_settings().pr_description_only_description_prompts.system,
+                 id="describe_large_pr_description"),
     pytest.param(_build_questions, lambda: get_settings().pr_questions_prompt.system, id="ask"),
     pytest.param(_build_line_questions, lambda: get_settings().pr_line_questions_prompt.system, id="ask_line"),
 ]
@@ -98,6 +103,16 @@ def test_disabled_prompt_omits_style_block(monkeypatch, concise_output_setting, 
 
     assert STYLE_MARKER not in prompt
     assert command.vars["writing_style"] == ""
+
+
+@pytest.mark.parametrize("build, template", COMMANDS)
+def test_disabled_prompt_is_unchanged_by_the_style_block(monkeypatch, concise_output_setting, build, template):
+    concise_output_setting.set("config.concise_output", False)
+    command = build(monkeypatch)
+    without_block = template().replace(STYLE_BLOCK, "")
+
+    assert without_block != template()
+    assert _render_system(template(), command.vars) == _render_system(without_block, command.vars)
 
 
 @pytest.mark.parametrize("value, expected", [(True, True), (False, False), ("false", False), ("off", False)])
