@@ -25,6 +25,7 @@ from pr_agent.algo.status_render import (
     apply_to_review_body,
     encode_state,
     entry_cost_text,
+    entry_model_text,
     money,
     parse_state,
     total_cost_text,
@@ -116,8 +117,8 @@ def record_result(state: dict, command: str, ok: bool, input_tokens: int, output
     _add_cost(state, cost_usd, partial_cost_usd)
     state["commands"].append({
         "command": command, "ok": bool(ok), "at": _now(),
-        "input": int(input_tokens or 0), "output": int(output_tokens or 0), "model": model or "",
-        "cost": None if cost_usd is None else str(cost_usd),
+        "input": int(input_tokens or 0), "output": int(output_tokens or 0), "calls": max(int(calls or 0), 0),
+        "model": model or "", "cost": None if cost_usd is None else str(cost_usd),
     })
     del state["commands"][:-_MAX_HISTORY]
     return state
@@ -134,7 +135,7 @@ def _history_table(commands: list, show_cost: bool) -> list[str]:
             "✅" if entry.get("ok") else "❌",
             entry.get("at", ""),
             f"{entry.get('input', 0):,} / {entry.get('output', 0):,}",
-            entry.get("model", ""),
+            entry_model_text(entry),
         ]
         if show_cost:
             cells.append(entry_cost_text(entry))

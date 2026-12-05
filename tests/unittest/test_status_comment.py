@@ -252,6 +252,62 @@ def test_state_written_before_costs_existed_still_renders_with_prices(monkeypatc
     assert "| n/a |" in body
 
 
+def test_command_without_ai_calls_shows_no_cost_and_keeps_the_total_exact(monkeypatch):
+    monkeypatch.setitem(get_settings().config, "model_prices", PRICED)
+    provider = _Provider()
+
+    sc.update(provider, lambda s: sc.record_result(
+        s, "review", True, 4410, 1102, 1, "anthropic/claude-sonnet-5-5", cost_usd=Decimal("0.01984")))
+    sc.update(provider, lambda s: sc.record_result(s, "review", False, 0, 0, 0, None, cost_usd=Decimal(0)))
+
+    [body] = _status_bodies(provider)
+    assert "| 0 / 0 | – | – |" in body
+    assert "$0.00" not in body
+    assert "in 1 AI call(s) · ≈ $0.02" in body
+
+
+def test_status_result_of_a_command_that_called_no_model_shows_no_cost(monkeypatch):
+    from pr_agent.agent.pr_agent import _record_status_result
+    from pr_agent.algo.run_details import init_run_details
+
+    monkeypatch.setitem(get_settings().config, "model_prices", PRICED)
+    init_run_details()
+    provider = _Provider()
+
+    _record_status_result(provider, "review")
+
+    [body] = _status_bodies(provider)
+    assert "| 0 / 0 | – | – |" in body
+    assert "· ≈ $0.00" in body
+
+
+@pytest.mark.parametrize("entry, cost_cell", [
+    ({"input": 0, "output": 0, "model": "", "cost": "0"}, "| – |"),
+    ({"input": 100, "output": 10, "model": "m", "cost": "0.5"}, "| $0.50 |"),
+    ({"input": 0, "output": 0, "model": "", "cost": None}, "| n/a |"),
+])
+def test_rows_written_before_calls_were_stored_derive_whether_a_model_was_called(monkeypatch, entry, cost_cell):
+    monkeypatch.setitem(get_settings().config, "model_prices", PRICED)
+    legacy = {"version": 1, "running": None, "commands": [
+        {"command": "review", "ok": True, "at": "2026-01-01 00:00 UTC", **entry},
+    ], "totals": {"input": entry["input"], "output": entry["output"], "calls": 0, "cost": "0.5",
+                  "cost_complete": True}}
+
+    body = sc.render(sc.parse_state(encode_state(legacy)))
+
+    [row] = [line for line in body.splitlines() if line.startswith("| `/review` |")]
+    assert row.endswith(cost_cell)
+
+
+def test_review_mode_row_without_a_model_shows_a_dash(review_mode):
+    state = sc.record_result(sc.parse_state(""), "review", False, 0, 0, 0, None, cost_usd=Decimal(0))
+
+    body = sc.apply_to_review_body(_review_body(), state, show_cost=True)
+
+    assert "| `/review` | – | 0 / 0 | – |" in body
+    assert "| **Total** |  | **0** | **≈ $0.00** |" in body
+
+
 @pytest.mark.parametrize("cost, text", [
     (Decimal(0), "$0.00"), (Decimal("0.01984"), "$0.02"), (Decimal("1.5"), "$1.50"),
     (Decimal("0.000412"), "$0.0004"), (Decimal("0.0009999"), "$0.0010"), (Decimal("5E-7"), "$0.0000005"),
@@ -544,6 +600,7 @@ def test_a_finding_quoting_the_review_state_marker_stays_whole(review_mode):
     ["bad"],
     [{"command": "review", "input": "100"}],
     [{"command": "review", "output": -1}],
+    [{"command": "review", "calls": -1}],
     [{"command": "review", "at": 5}],
     [{"command": "review", "model": None}],
     [{"command": "review", "cost": "cheap"}],
