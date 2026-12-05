@@ -109,3 +109,6 @@ size_lines = "**{count} lines** (limit {limit})"
 size_both = "{files} and {lines}"
 size = "Automatic review skipped: this PR changes {changes}. Comment `/review` to review it anyway, or split the PR."
 author = "Automatic review skipped: PRs by **{author}** are excluded by `config.ignore_pr_authors`. Comment `/review` to review it anyway."
+
+[hide_outdated]
+summary = "Outdated PR-Agent notice"

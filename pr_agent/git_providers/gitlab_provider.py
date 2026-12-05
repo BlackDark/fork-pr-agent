@@ -5,7 +5,7 @@ import posixpath
 import re
 import time
 import urllib.parse
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from datetime import UTC, datetime
 from http.client import HTTPException
 from socket import SHUT_RDWR
@@ -48,6 +48,7 @@ from ..algo.comment_identity import (
 )
 from ..algo.file_filter import filter_ignored
 from ..algo.git_patch_processing import count_patch_lines, decode_if_bytes, split_diff_lines
+from ..algo.i18n import t
 from ..algo.inline_comment_dedup import (
     body_fingerprint,
     body_with_carried_markers,
@@ -79,6 +80,29 @@ from .git_provider import (
     redact_credentials,
 )
 from .request_timeout import get_http_request_timeout, refresh_session_request_timeout
+
+# A collapsed outdated notice opens its <details> block on the line after its identity marker.
+_OUTDATED_NOTICE_OPEN = "<details><summary>"
+
+
+def _is_collapsed_outdated_notice(body: str) -> bool:
+    lines = body.splitlines()
+    return len(lines) > 1 and lines[1].startswith(_OUTDATED_NOTICE_OPEN)
+
+
+def _outdated_notice_summary(created_at) -> str:
+    label = t("hide_outdated.summary")
+    try:
+        clock = datetime.fromisoformat(created_at).astimezone(UTC).strftime("%H:%M UTC")
+    except (TypeError, ValueError):
+        return label
+    return f"{label} ({clock})"
+
+
+def _collapse_outdated_notice(body: str, identity: str, created_at) -> str:
+    """Wrap a notice in a collapsed block, keeping its identity marker on the first line so it is still recognized."""
+    summary = _outdated_notice_summary(created_at)
+    return f"{identity}\n{_OUTDATED_NOTICE_OPEN}{summary}</summary>\n\n{body}\n\n</details>"
 
 
 class DiffNotFoundError(Exception):
@@ -3137,6 +3161,27 @@ class GitLabProvider(GitProvider):
             comment.delete()
         except (GitlabError, RequestException) as e:
             get_logger().exception(f"Failed to remove comment, error: {e}")
+
+    def hide_outdated_agent_comments(self, identities: list[str], keep_ids: set, *,
+                                     retired_identities: Iterable[str] = ()) -> int:
+        try:
+            outdated = self._outdated_agent_comments(identities, keep_ids, retired_identities)
+        except Exception as e:
+            get_logger().warning(f"Failed to list the PR-Agent comments to hide, error: {e}")
+            return 0
+        hidden = 0
+        for comment, identity in outdated:
+            body = self._get_comment_body(comment)
+            if _is_collapsed_outdated_notice(body):
+                continue
+            collapsed = _collapse_outdated_notice(body, identity, getattr(comment, "created_at", None))
+            try:
+                self.mr.notes.update(comment.id, {"body": collapsed})
+            except Exception as e:
+                get_logger().warning(f"Failed to collapse an outdated PR-Agent comment, error: {e}")
+                continue
+            hidden += 1
+        return hidden
 
     def get_languages(self):
         if not hasattr(self, "_languages"):

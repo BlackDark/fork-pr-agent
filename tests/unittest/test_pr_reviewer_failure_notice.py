@@ -206,9 +206,11 @@ async def test_completed_review_removes_every_notice_the_agent_wrote(settings, m
         SimpleNamespace(body=f"Failed to review PR\n\n{FAILURE}", author="agent"),
     ]
     kept = [provider.comments[index] for index in (1, 4, 5, 6)]
+    reviewer = _reviewer(provider)
 
-    await _run(monkeypatch, _reviewer(provider))
+    await _run(monkeypatch, reviewer)
 
+    assert reviewer.failure_notices_settled is True
     assert provider.comments[:4] == kept
     assert len(provider.comments) == 5
     assert "review output" in provider.comments[4].body
@@ -257,9 +259,14 @@ async def test_review_with_failed_chunks_keeps_the_notice_until_a_full_review(se
     await _run(monkeypatch, reviewer, failed_chunks=1)
     assert len(provider.notices()) == 1
     assert any("review output" in body for body in provider.bodies())
+    assert reviewer.failure_notices_settled is False
 
     await _run(monkeypatch, reviewer)
     assert provider.notices() == []
+    assert reviewer.failure_notices_settled is True
+
+    await _run(monkeypatch, reviewer, failed_chunks=1)
+    assert reviewer.failure_notices_settled is False
 
 
 @pytest.mark.asyncio
@@ -272,6 +279,7 @@ async def test_run_that_ends_without_a_review_keeps_the_notice(settings, monkeyp
 
     assert len(provider.notices()) == 1
     assert command_failed() is False
+    assert reviewer.failure_notices_settled is False
 
 
 @pytest.mark.asyncio
@@ -472,10 +480,12 @@ async def test_per_commit_run_removes_notices_only_when_every_commit_was_reviewe
         reviewer.review_failed_chunk_count = failed_chunks
 
     with patch.object(reviewer, "_run_review", side_effect=review), \
-            patch.object(reviewer, "_remove_review_failure_notices") as remove:
+            patch.object(reviewer, "_remove_review_failure_notices",
+                         wraps=reviewer._remove_review_failure_notices) as remove:
         await reviewer.run()
 
     assert remove.called is removed
+    assert reviewer.failure_notices_settled is removed
 
 
 @pytest.mark.asyncio
@@ -552,6 +562,7 @@ async def test_cap_fallback_keeps_the_notice_when_a_commit_could_not_be_loaded(s
     # An automatic run publishes no notice of its own, so the earlier one is what reports the failure.
     assert provider.notices() == [earlier]
     assert ("`ccccccc`" in earlier.body) is not is_auto_command
+    assert reviewer.failure_notices_settled is False
 
 
 @pytest.mark.asyncio
@@ -574,3 +585,4 @@ async def test_cap_fallback_removes_the_notice_when_every_commit_was_loaded(sett
     assert command_failed() is False
     assert provider.notices() == []
     assert reviewer._keep_review_failure_notices is False
+    assert reviewer.failure_notices_settled is True

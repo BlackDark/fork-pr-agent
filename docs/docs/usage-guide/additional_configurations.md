@@ -376,6 +376,22 @@ To set the table through an environment variable, write the value as a TOML inli
 CONFIG__MODEL_PRICES='{ "anthropic/claude-sonnet-5-5" = { input = 2.0, output = 10.0, cache_read = 0.10 } }'
 ```
 
+## Hiding outdated comments
+
+```toml
+[config]
+hide_outdated_comments = true
+```
+
+After a command succeeds, PR-Agent hides the comments of its own that a newer result made outdated: failure notices and
+skip notices once a `/review` covers the whole PR (no failed chunks and, in per commit review, no commit left
+unreviewed), older copies of a notice, and the standalone status comment when the status lives in the review comment.
+GitHub minimizes them as outdated. GitLab cannot minimize a note, so PR-Agent rewrites it as a collapsed
+"Outdated PR-Agent notice" block that keeps its identity line, and it skips notes already
+collapsed. The persistent review, descriptions, code suggestions, comments by other users, and comments PR-Agent cannot
+verify as its own stay as they are. Set the key in the repository's `.pr_agent.toml` or in the host configuration; a
+comment argument cannot change it. Other providers ignore it.
+
 ## Talk to PR-Agent on GitLab without slash commands
 
 Two Host settings let a GitLab note reach PR-Agent without starting with `/` (both off by default). Set them

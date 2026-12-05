@@ -367,6 +367,7 @@ class PRReviewer:
     _review_output_touched = False
     _review_published = False
     _keep_review_failure_notices = False
+    failure_notices_settled = False
     _review_progress_status_published = False
     _status_block = False
 
@@ -496,6 +497,7 @@ class PRReviewer:
         return incremental
 
     async def run(self) -> None:
+        self.failure_notices_settled = False
         if (
             _as_bool_setting(get_settings().pr_reviewer.get("per_commit_review", False))
             and not hosted_markdown_export.get()
@@ -603,6 +605,7 @@ class PRReviewer:
 
     def _remove_review_failure_notices(self) -> None:
         """Remove the failure notices of earlier runs once a review has completed."""
+        self.failure_notices_settled = True
         if not get_settings().config.publish_output or not self._review_failure_notice_managed():
             return
         try:

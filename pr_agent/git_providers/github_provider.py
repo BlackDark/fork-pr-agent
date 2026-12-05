@@ -8,6 +8,7 @@ import random
 import re
 import time
 import traceback
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from itertools import islice
 from urllib.parse import quote, urlparse
@@ -28,6 +29,8 @@ from pr_agent.agent.request_policy import policy_metadata, policy_value
 
 from ..algo.comment_identity import (
     PRApprovalIdentity,
+    PRCommandNoticeIdentity,
+    PRStatusIdentity,
     comment_matches_any_identity,
     comment_matches_identity,
     get_pr_review_comment_identifiers,
@@ -48,6 +51,7 @@ from ..algo.inline_comment_dedup import (
 from ..algo.language_handler import is_valid_file
 from ..algo.mentions import neutralize_github_mentions
 from ..algo.review_finding_state import split_review_state_marker
+from ..algo.setting_utils import hide_outdated_comments_enabled
 from ..algo.token_budget import clip_tokens
 from ..algo.types import EDIT_TYPE
 from ..algo.utils import (
@@ -80,6 +84,15 @@ from .git_provider import (
 _GRAPHQL_BLOB_BATCH = 25
 # One GraphQL round trip costs about as much as two REST content reads, so smaller sets stay on REST.
 _GRAPHQL_MIN_BLOBS = 3
+# GitHub's `nodes(ids:)` root field takes at most 100 ids per request.
+_GRAPHQL_NODE_BATCH = 100
+# Notices that hide_outdated_agent_comments may minimize. Edits reuse their comment, so an edit shows it again.
+_HIDEABLE_NOTICE_IDENTITIES = (
+    PRCommandNoticeIdentity.REVIEW_FAILURE.value,
+    PRCommandNoticeIdentity.UNCHANGED_DIFF.value,
+    PRCommandNoticeIdentity.AUTO_SKIP.value,
+    PRStatusIdentity.STATUS.value,
+)
 # The tree entry mode of a symlink, whose blob is its link target while the REST content read follows the link.
 _SYMLINK_MODE = 0o120000
 # GitHub rejects a pull request title longer than this (HTTP 422).
@@ -1550,6 +1563,55 @@ class GithubProvider(GitProvider):
         payload = {"query": query} if variables is None else {"query": query, "variables": variables}
         return requester.requestJson("POST", requester.graphql_url, input=payload)
 
+    def hide_outdated_agent_comments(self, identities: list[str], keep_ids: set, *,
+                                     retired_identities: Iterable[str] = ()) -> int:
+        try:
+            outdated = self._outdated_agent_comments(identities, keep_ids, retired_identities)
+            node_ids = [node_id for comment, _ in outdated if (node_id := getattr(comment, "node_id", None))]
+            if not node_ids:
+                return 0
+            minimized = self._minimized_comment_node_ids(node_ids)
+        except Exception as e:
+            get_logger().warning(f"Failed to read which outdated PR-Agent comments are minimized, error: {e}")
+            return 0
+        hidden = 0
+        for node_id in node_ids:
+            if node_id in minimized:
+                continue
+            try:
+                self._minimize_outdated_comment(node_id)
+            except Exception as e:
+                get_logger().warning(f"Failed to hide an outdated PR-Agent comment, error: {e}")
+                continue
+            hidden += 1
+        return hidden
+
+    def _minimized_comment_node_ids(self, node_ids: list[str]) -> set[str]:
+        query = "query($ids: [ID!]!) { nodes(ids: $ids) { ... on IssueComment { id isMinimized } } }"
+        minimized = set()
+        for start in range(0, len(node_ids), _GRAPHQL_NODE_BATCH):
+            status, _, body = self._post_graphql(query, {"ids": node_ids[start:start + _GRAPHQL_NODE_BATCH]})
+            payload = json.loads(body)
+            if status != 200 or payload.get("errors"):
+                raise RuntimeError(f"minimized state query failed with status {status}")
+            minimized.update(node["id"] for node in payload["data"]["nodes"] if node and node.get("isMinimized"))
+        return minimized
+
+    def _minimize_outdated_comment(self, node_id: str) -> None:
+        mutation = """
+        mutation($id: ID!) {
+            minimizeComment(input: {subjectId: $id, classifier: OUTDATED}) {
+                minimizedComment { isMinimized }
+            }
+        }
+        """
+        status, _, body = self._post_graphql(mutation, {"id": node_id})
+        payload = json.loads(body)
+        if status != 200 or payload.get("errors"):
+            raise RuntimeError(f"minimizeComment failed with status {status}")
+        if not payload["data"]["minimizeComment"]["minimizedComment"]["isMinimized"]:
+            raise RuntimeError("minimizeComment returned isMinimized=false")
+
     def _review_thread_nodes(self, *, root_only: bool = False):
         """List review threads, optionally fetching only their root comment IDs."""
         owner, repo_name = self.repo.split("/")
@@ -1920,6 +1982,25 @@ class GithubProvider(GitProvider):
         except RequestException as e:
             get_logger().exception("Failed to edit github comment", artifact={"error": e})
             return False
+        if comment_matches_any_identity(body, _HIDEABLE_NOTICE_IDENTITIES) and hide_outdated_comments_enabled():
+            self._unminimize_comment(getattr(comment, "node_id", None))
+
+    def _unminimize_comment(self, node_id: str | None) -> None:
+        """Show again a notice that hide_outdated_agent_comments minimized, now that an edit reused it. Never raises."""
+        if not node_id:
+            return
+        mutation = """
+        mutation($id: ID!) {
+            unminimizeComment(input: {subjectId: $id}) { unminimizedComment { isMinimized } }
+        }
+        """
+        try:
+            status, _, body = self._post_graphql(mutation, {"id": node_id})
+            payload = json.loads(body)
+            if status != 200 or payload.get("errors"):
+                raise RuntimeError(f"unminimizeComment failed with status {status}")
+        except Exception as e:
+            get_logger().warning(f"Failed to show an edited PR-Agent notice again, error: {e}")
 
     def reply_to_comment_from_comment_id(self, comment_id: int, body: str):
         try:

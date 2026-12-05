@@ -19,12 +19,14 @@ from pr_agent.algo.ai_handlers.litellm_ai_handler import LiteLLMAIHandler
 from pr_agent.algo.cli_args import CliArgs
 from pr_agent.algo.command_words import _split_command
 from pr_agent.algo.comment_identity import (
+    PRCommandNoticeIdentity,
+    PRStatusIdentity,
     add_comment_identity,
     comment_matches_identity,
 )
 from pr_agent.algo.i18n import t
 from pr_agent.algo.run_details import command_failed, get_run_details, init_run_details
-from pr_agent.algo.setting_utils import _as_bool_setting
+from pr_agent.algo.setting_utils import _as_bool_setting, hide_outdated_comments_enabled
 from pr_agent.algo.utils import _fix_key_value, update_settings_from_args
 from pr_agent.commands.pr_description import PRDescription
 from pr_agent.commands.pr_questions import PRQuestions
@@ -236,6 +238,31 @@ def _record_status_result(git_provider, action: str) -> None:
         cost_usd=cost_usd,
         partial_cost_usd=known_cost,
     ))
+
+
+def _hide_outdated_comments(command) -> None:
+    """Hide the PR-Agent notices and status comments that this successful command made outdated. Never raises."""
+    if not (_as_bool_setting(get_settings().config.get("publish_output", True), default=True)
+            and hide_outdated_comments_enabled()):
+        return
+    git_provider = getattr(command, "git_provider", None)
+    if git_provider is None:
+        return
+    identities = [
+        PRCommandNoticeIdentity.REVIEW_FAILURE.value,
+        PRCommandNoticeIdentity.UNCHANGED_DIFF.value,
+        PRCommandNoticeIdentity.AUTO_SKIP.value,
+    ]
+    retired = []
+    if getattr(command, "failure_notices_settled", False) is True:
+        retired += [PRCommandNoticeIdentity.REVIEW_FAILURE.value, PRCommandNoticeIdentity.AUTO_SKIP.value]
+    try:
+        if status_comment.status_mode(git_provider) == "review":
+            identities.append(PRStatusIdentity.STATUS.value)
+            retired.append(PRStatusIdentity.STATUS.value)
+        git_provider.hide_outdated_agent_comments(identities, set(), retired_identities=retired)
+    except Exception as e:
+        get_logger().warning(f"Failed to hide outdated PR-Agent comments, error: {e}")
 
 
 def _record_token_metrics(action: str, git_provider: str) -> None:
@@ -577,6 +604,7 @@ class PRAgent:
                     span.set_attribute("error.type", "command_execution_failed")
                 else:
                     span.set_status(StatusCode.OK)
+                    await asyncio.to_thread(_hide_outdated_comments, command)
                 return True
         finally:
             if language_overridden:
