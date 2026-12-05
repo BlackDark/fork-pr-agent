@@ -373,6 +373,12 @@ instead. The findings table lists only open findings. A finding links to its inl
 published it inline on GitHub or GitLab; otherwise it links to its line. Resolved findings are kept in the hidden
 state of the comment but not shown.
 
+With `github.auto_resolve_fixed_inline_threads` or `gitlab.auto_resolve_fixed_inline_threads` set to `true` (default:
+`false`), PR-Agent also resolves its own inline thread of each fixed finding, and the summary says `threads resolved`.
+Threads that people opened stay open. On GitHub, a finding is matched to its thread through the inline comment it was
+published as, so a finding without a stored thread link keeps its thread open; resolving a thread needs the
+`contents: write` permission.
+
 ## Usage Tips
 
 ### General guidelines

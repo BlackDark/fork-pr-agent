@@ -339,6 +339,8 @@ base_url = "https://api.github.com"
 try_fix_invalid_inline_comments = true
 ignore_bot_pr = true
 publish_as_check_run = false # when true, publish review/description output as GitHub Checks instead of PR comments
+# Resolve PR-Agent's own inline thread of a finding a later /review marks fixed. Needs `contents: write`; see review.md.
+auto_resolve_fixed_inline_threads = false
 
 [github_action_config]
 # auto_review = true    # set as env var in .github/workflows/pr-agent.yaml

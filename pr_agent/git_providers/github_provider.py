@@ -51,7 +51,7 @@ from ..algo.inline_comment_dedup import (
 from ..algo.language_handler import is_valid_file
 from ..algo.mentions import neutralize_github_mentions
 from ..algo.review_finding_state import split_review_state_marker
-from ..algo.setting_utils import hide_outdated_comments_enabled
+from ..algo.setting_utils import _as_bool_setting, hide_outdated_comments_enabled
 from ..algo.token_budget import clip_tokens
 from ..algo.types import EDIT_TYPE
 from ..algo.utils import (
@@ -86,6 +86,7 @@ _GRAPHQL_BLOB_BATCH = 25
 _GRAPHQL_MIN_BLOBS = 3
 # GitHub's `nodes(ids:)` root field takes at most 100 ids per request.
 _GRAPHQL_NODE_BATCH = 100
+_FINDING_THREAD_COMMENT_ID_RE = re.compile(r"#discussion_r(\d{1,20})\Z")
 # Notices that hide_outdated_agent_comments may minimize. Edits reuse their comment, so an edit shows it again.
 _HIDEABLE_NOTICE_IDENTITIES = (
     PRCommandNoticeIdentity.REVIEW_FAILURE.value,
@@ -1784,6 +1785,111 @@ class GithubProvider(GitProvider):
         except (GithubException, RequestException, RuntimeError, ValueError, KeyError, TypeError, AttributeError) as e:
             get_logger().exception(f"Failed to resolve comment thread: {e}")
             return False
+
+    def resolve_threads_of_resolved_findings(self, resolved: list[dict]) -> int:
+        """Resolve PR-Agent's own review threads of findings the review marked as addressed.
+
+        A finding maps to its thread through its ``url`` (``...#discussion_r<id>``), the root comment it was
+        published as. Findings without that URL are skipped: on GitHub, matching by path and line could close
+        another PR-Agent thread on the same line. Returns the number of matching threads that are resolved
+        afterwards, already resolved ones included; an API error ends the run with the count so far. Opt-in
+        with github.auto_resolve_fixed_inline_threads.
+        """
+        if not resolved or not _as_bool_setting(get_settings().get("GITHUB.AUTO_RESOLVE_FIXED_INLINE_THREADS", False)):
+            return 0
+        comment_ids = {
+            match.group(1) for finding in resolved
+            if isinstance(finding, dict) and isinstance(finding.get("url"), str)
+            and (match := _FINDING_THREAD_COMMENT_ID_RE.search(finding["url"]))
+        }
+        if not comment_ids:
+            return 0
+        already_resolved = 0
+        newly_resolved = 0
+        try:
+            for thread in self._review_threads_with_root_comment():
+                if not self._is_own_finding_thread(thread, comment_ids):
+                    continue
+                if thread.get("isResolved") is True:
+                    already_resolved += 1
+                    continue
+                try:
+                    self._resolve_review_thread(thread["id"])
+                except Exception as e:
+                    get_logger().warning(f"Failed to resolve the thread of an addressed finding, error: {e}")
+                    continue
+                newly_resolved += 1
+        except Exception as e:
+            get_logger().warning(f"Failed to list the review threads of pull request {self.pr_num}, error: {e}")
+        if newly_resolved:
+            get_logger().info(
+                f"Resolved {newly_resolved} thread(s) of addressed findings on pull request {self.pr_num}")
+        return already_resolved + newly_resolved
+
+    def _review_threads_with_root_comment(self):
+        owner, repo_name = self.repo.split("/")
+        query = """
+        query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
+            repository(owner: $owner, name: $repo) {
+                pullRequest(number: $number) {
+                    reviewThreads(first: 100, after: $cursor) {
+                        pageInfo { hasNextPage endCursor }
+                        nodes {
+                            id
+                            isResolved
+                            comments(first: 1) { nodes { fullDatabaseId body author { __typename login } } }
+                        }
+                    }
+                }
+            }
+        }
+        """
+        cursor = None
+        while True:
+            status, _, body = self._post_graphql(
+                query, {"owner": owner, "repo": repo_name, "number": self.pr_num, "cursor": cursor})
+            payload = json.loads(body)
+            if status != 200 or payload.get("errors"):
+                raise RuntimeError(f"review thread query failed with status {status}")
+            review_threads = payload["data"]["repository"]["pullRequest"]["reviewThreads"]
+            yield from review_threads["nodes"] or []
+            if not review_threads["pageInfo"]["hasNextPage"]:
+                return
+            cursor = review_threads["pageInfo"]["endCursor"]
+            if not cursor:
+                raise RuntimeError("Review thread pagination has no end cursor")
+
+    def _is_own_finding_thread(self, thread, comment_ids: set[str]) -> bool:
+        if not isinstance(thread, dict):
+            return False
+        roots = (thread.get("comments") or {}).get("nodes") or []
+        root = roots[0] if roots and isinstance(roots[0], dict) else {}
+        body = root.get("body")
+        if str(root.get("fullDatabaseId")) not in comment_ids \
+                or not isinstance(body, str) or not KEY_ISSUE_LOCATION_MARKER_RE.search(body):
+            return False
+        author = root.get("author") or {}
+        login = author.get("login")
+        # GraphQL names a GitHub App by its bare slug; REST and the agent login use `<slug>[bot]`.
+        if author.get("__typename") == "Bot" and isinstance(login, str):
+            login = f"{login}[bot]"
+        try:
+            return self.is_comment_authored_by_pr_agent({"author": {"login": login}})
+        except RuntimeError:
+            return False
+
+    def _resolve_review_thread(self, thread_id: str) -> None:
+        mutation = """
+        mutation($id: ID!) {
+            resolveReviewThread(input: {threadId: $id}) { thread { isResolved } }
+        }
+        """
+        status, _, body = self._post_graphql(mutation, {"id": thread_id})
+        payload = json.loads(body)
+        if status != 200 or payload.get("errors"):
+            raise RuntimeError(f"resolveReviewThread failed with status {status}")
+        if not payload["data"]["resolveReviewThread"]["thread"]["isResolved"]:
+            raise RuntimeError("resolveReviewThread returned isResolved=false")
 
     def _publish_inline_comments_fallback_with_verification(self, comments: list[dict]):
         """

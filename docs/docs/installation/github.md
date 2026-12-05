@@ -607,9 +607,10 @@ A 429 is returned immediately; raising `config.ai_timeout` only bounds the durat
   The default commands need no additional scopes. Add `checks: write` when
   `github.publish_as_check_run` or `pr_reviewer.publish_merge_recommendation_status` is enabled. Features that push repository contents, such as
   `pr_update_changelog.push_changelog_changes`, require `contents: write`, and so does
-  `pr_questions.resolve_threads`, because GitHub gates thread resolution on that scope. If you omit
-  `contents: write`, enable `config.restricted_mode` so operations that need it are skipped or fall
-  back safely, and keep `pr_questions.resolve_threads` off, since restricted mode does not cover it.
+  `pr_questions.resolve_threads` and `github.auto_resolve_fixed_inline_threads`, because GitHub gates
+  thread resolution on that scope. If you omit `contents: write`, enable `config.restricted_mode` so
+  operations that need it are skipped or fall back safely, and keep both thread settings off, since
+  restricted mode does not cover them.
   See the [Restricted Mode guide](../usage-guide/additional_configurations.md#restricted-mode) for details.
 
 **Error: "PR-Agent command was not run" for incomplete GitHub files**
@@ -725,7 +726,7 @@ Allowing you to automate the review process on your private or public repositori
      - Pull requests: Read & write
      - Issues: Read & write
      - Metadata: Read-only
-     - Contents: Read-only (or Read & write if using `resolve_threads` — see note below)
+     - Contents: Read-only (or Read & write if using `resolve_threads` or `auto_resolve_fixed_inline_threads` — see note below)
    - Set the following events:
      - Issue comment
      - Pull request
@@ -733,9 +734,9 @@ Allowing you to automate the review process on your private or public repositori
      - Push (if you need to enable triggering on PR update)
      - Pull request review comment (required for `/ask` on review threads)
 
-   > **Note:** If you enable `pr_questions.resolve_threads`, the GitHub App requires **Contents: Read & write** permission. GitHub's `resolveReviewThread` GraphQL mutation is gated behind the Contents permission, even though it only modifies PR thread metadata. See [GitHub community discussion](https://github.com/orgs/community/discussions/204269) for details.
+   > **Note:** If you enable `pr_questions.resolve_threads` or `github.auto_resolve_fixed_inline_threads`, the GitHub App requires **Contents: Read & write** permission. GitHub's `resolveReviewThread` GraphQL mutation is gated behind the Contents permission, even though it only modifies PR thread metadata. See [GitHub community discussion](https://github.com/orgs/community/discussions/204269) for details.
    >
-   > **Important:** When enabled, the LLM may resolve threads started by
+   > **Important:** When `pr_questions.resolve_threads` is enabled, the LLM may resolve threads started by
    > human reviewers — not only bot-generated threads. Use this setting
    > only when your team is comfortable with AI-driven thread resolution.
    > The feature is opt-in and defaults to off.
