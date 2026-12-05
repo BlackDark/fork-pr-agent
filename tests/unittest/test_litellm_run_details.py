@@ -3,12 +3,14 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import openai
 import pytest
 
 from pr_agent.algo.ai_handlers.litellm_ai_handler import LiteLLMAIHandler
 from pr_agent.algo.ai_handlers.litellm_helpers import MockResponse
 from pr_agent.algo.run_details import get_run_details, init_run_details
+from pr_agent.config_loader import get_settings
 
 
 class _Usage:
@@ -433,3 +435,70 @@ async def test_concurrent_chat_completions_accumulate_into_one_collector(monkeyp
     details = get_run_details()
     assert details.num_ai_calls == 3
     assert details.total_tokens == 33
+
+
+@pytest.mark.asyncio
+async def test_chat_completion_that_fails_after_sending_makes_the_table_cost_a_lower_bound(monkeypatch):
+    handler = _bare_handler()
+
+    async def failing_get_completion(**_kwargs):
+        raise ValueError("stream dropped")
+
+    monkeypatch.setattr(handler, "_get_completion", failing_get_completion)
+
+    init_run_details()
+    with pytest.raises(openai.APIError):
+        await handler.chat_completion(model="some-model", system="sys", user="usr")
+
+    assert get_run_details().table_cost_complete is False
+
+
+@pytest.mark.asyncio
+async def test_chat_completion_rejected_before_sending_keeps_the_table_cost_exact(monkeypatch):
+    handler = _bare_handler()
+    get_completion = AsyncMock()
+    monkeypatch.setattr(handler, "_get_completion", get_completion)
+
+    def invalid_config():
+        raise ValueError("LITELLM.CACHE_CONTROL_INJECTION_POINTS must be a JSON/TOML array")
+
+    monkeypatch.setattr(handler, "_resolve_cache_control_injection_points", invalid_config)
+
+    init_run_details()
+    with pytest.raises(ValueError):
+        await handler.chat_completion(model="some-model", system="sys", user="usr")
+
+    get_completion.assert_not_called()
+    assert get_run_details().table_cost_complete is True
+
+
+@pytest.mark.asyncio
+async def test_model_abandoned_for_a_fallback_shows_n_a_and_a_lower_bound_total(monkeypatch):
+    from pr_agent.agent import pr_agent as pr_agent_module
+    from pr_agent.algo import status_comment
+    from pr_agent.algo.pr_processing import retry_with_fallback_models
+
+    monkeypatch.setitem(get_settings().config, "model", "model-a")
+    monkeypatch.setitem(get_settings().config, "fallback_models", ["model-b"])
+    monkeypatch.setitem(get_settings().config, "retry_same_model_on_timeout", False)
+    monkeypatch.setitem(get_settings().config, "model_prices", {"model-b": {"input": 2, "output": 10}})
+    handler = _bare_handler()
+
+    async def get_completion(**kwargs):
+        if kwargs["model"] == "model-a":
+            raise openai.APITimeoutError(request=httpx.Request("POST", "https://example.invalid"))
+        return "resp", "stop", _Response(_Usage(100, 10, 110))
+
+    monkeypatch.setattr(handler, "_get_completion", get_completion)
+    states = []
+    monkeypatch.setattr(pr_agent_module.status_comment, "update",
+                        lambda _provider, change: states.append(change(status_comment.parse_state(""))))
+
+    init_run_details()
+    await retry_with_fallback_models(
+        lambda model: handler.chat_completion(model=model, system="sys", user="usr"))
+    pr_agent_module._record_status_result(None, "review")
+
+    body = status_comment.render(states[0])
+    assert "| model-b | n/a |" in body
+    assert "· ≥ $0.0003" in body
