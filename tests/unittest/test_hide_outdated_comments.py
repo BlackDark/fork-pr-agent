@@ -284,6 +284,7 @@ def test_gitlab_collapses_each_notice_with_its_marker_first_and_is_idempotent():
     assert collapsed.splitlines()[1].startswith("<details><summary>")
     assert "13:47 UTC" in collapsed.splitlines()[1]
     assert "## Failed to review PR\n\nold" in collapsed
+    assert collapsed.count(FAILURE) == 1
 
     assert provider.hide_outdated_agent_comments([FAILURE], set(), retired_identities=[FAILURE]) == 0
     assert len(double.updates) == 2

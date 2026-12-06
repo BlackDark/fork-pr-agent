@@ -103,7 +103,8 @@ def _outdated_notice_summary(created_at) -> str:
 def _collapse_outdated_notice(body: str, identity: str, created_at) -> str:
     """Wrap a notice in a collapsed block, keeping its identity marker on the first line so it is still recognized."""
     summary = _outdated_notice_summary(created_at)
-    return f"{identity}\n{_OUTDATED_NOTICE_OPEN}{summary}</summary>\n\n{body}\n\n</details>"
+    notice = body.replace(identity, "").strip()
+    return f"{identity}\n{_OUTDATED_NOTICE_OPEN}{summary}</summary>\n\n{notice}\n\n</details>"
 
 
 class DiffNotFoundError(Exception):
