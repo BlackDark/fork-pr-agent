@@ -1823,6 +1823,14 @@ class GitLabProvider(GitProvider):
         except (GitlabError, RequestException, AttributeError):
             return None
 
+    def _approval_handle(self):
+        """Return a lazy handle on the merge request for approving and unapproving.
+
+        python-gitlab replaces an object's attributes with the approval response, which has no description or
+        branch names, so doing it on ``self.mr`` would break the rest of the run.
+        """
+        return self.gl.projects.get(self.mr.project_id, lazy=True).mergerequests.get(self.mr.iid, lazy=True)
+
     def auto_approve(self, body: str = "") -> bool:
         """Approve the merge request at the exact revision this run reviewed.
 
@@ -1838,10 +1846,10 @@ class GitLabProvider(GitProvider):
             if not self._cleanup_revision_is_current(reviewed_head_sha):
                 get_logger().info("Skipping auto-approval: the merge request revision changed since the review")
                 return False
-            self.mr.approve(sha=reviewed_head_sha)
+            self._approval_handle().approve(sha=reviewed_head_sha)
             approved = True
             if not self._cleanup_revision_is_current(reviewed_head_sha):
-                self.mr.unapprove()
+                self._approval_handle().unapprove()
                 get_logger().info("Withdrew auto-approval: the merge request revision changed during approval")
                 return False
             return True
@@ -1849,7 +1857,7 @@ class GitLabProvider(GitProvider):
             get_logger().exception(f"Failed to auto-approve merge request: {e}")
             if approved:
                 try:
-                    self.mr.unapprove()
+                    self._approval_handle().unapprove()
                 except (GitlabError, RequestException, AttributeError) as unapprove_error:
                     get_logger().exception(f"Failed to withdraw auto-approval: {unapprove_error}")
             return False
@@ -1895,7 +1903,7 @@ class GitLabProvider(GitProvider):
         try:
             if self._own_approval_present() is False:
                 return True
-            self.mr.unapprove()
+            self._approval_handle().unapprove()
             return True
         except (GitlabError, RequestException, AttributeError) as e:
             get_logger().exception(f"Failed to revoke auto-approval: {e}")
