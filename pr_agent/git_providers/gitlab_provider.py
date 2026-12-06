@@ -2259,6 +2259,15 @@ class GitLabProvider(GitProvider):
             return "auto_resolved"
         return "resolved"
 
+    def _resolved_own_thread(self, notes: list) -> bool:
+        opener = notes[0] if notes and isinstance(notes[0], dict) else None
+        if opener is None or self._code_suggestion_thread_status(opener) != "auto_resolved":
+            return False
+        try:
+            return self.is_comment_authored_by_pr_agent(opener)
+        except RuntimeError:
+            return False
+
     def is_comment_authored_by_pr_agent(self, comment) -> bool:
         if isinstance(comment, dict):
             author = comment.get("author") or comment.get("user")
@@ -2714,7 +2723,11 @@ class GitLabProvider(GitProvider):
         return list(getattr(self, "_published_inline_comment_bodies", []))
 
     def get_persistent_comment_bodies(self) -> list[str]:
-        """Return existing GitLab MR note bodies for inline deduplication."""
+        """Return existing GitLab MR note bodies for inline deduplication.
+
+        Threads PR-Agent opened and resolved itself are left out, so a finding raised again gets a new thread;
+        a thread anyone else resolved keeps suppressing its finding.
+        """
         bodies = list(getattr(self, "_published_inline_comment_bodies", []))
         seen = set(bodies)
         if self.mr is None:
@@ -2722,6 +2735,8 @@ class GitLabProvider(GitProvider):
         # Discussions include standalone notes as individual_note entries.
         for discussion in self.mr.discussions.list(get_all=True, per_page=100):
             attrs = getattr(discussion, "attributes", None) or {}
+            if self._resolved_own_thread(attrs.get("notes") or []):
+                continue
             for note in attrs.get("notes", []) or []:
                 if isinstance(note, dict):
                     body = note.get("body", "") or ""

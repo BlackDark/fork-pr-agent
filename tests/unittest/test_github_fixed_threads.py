@@ -3,10 +3,12 @@
 import json
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
+from pr_agent.algo.inline_comment_dedup import InlineCommentStore
 from pr_agent.commands.pr_reviewer import PRReviewer
 from pr_agent.config_loader import get_settings
 from pr_agent.git_providers.github_provider import GithubProvider
@@ -22,9 +24,9 @@ def _finding(comment_id):
             "url": f"{PR_URL}#discussion_r{comment_id}"}
 
 
-def _thread(thread_id, comment_id, author=BOT, resolved=False, body=AGENT_BODY):
+def _thread(thread_id, comment_id, author=BOT, resolved=False, body=AGENT_BODY, resolved_by=None):
     root = {"fullDatabaseId": str(comment_id), "body": body, "author": author}
-    return {"id": thread_id, "isResolved": resolved, "comments": {"nodes": [root]}}
+    return {"id": thread_id, "isResolved": resolved, "resolvedBy": resolved_by, "comments": {"nodes": [root]}}
 
 
 def _page(threads, next_cursor=None):
@@ -179,3 +181,42 @@ def test_review_reports_the_threads_github_resolved(enabled):
     reviewer._resolve_threads_of_addressed_findings()
 
     assert reviewer._resolved_finding_threads == 1
+
+
+def _dedup_store(post, comment_ids):
+    provider = _provider(post)
+    provider.pr = SimpleNamespace(get_comments=lambda: [
+        SimpleNamespace(id=comment_id, body=f"x\n\n<!-- pr-agent-dedup: {comment_id:012x} -->")
+        for comment_id in comment_ids])
+    return InlineCommentStore(provider)
+
+
+def test_finding_whose_thread_pr_agent_resolved_can_be_posted_again(enabled):
+    post = _graphql_double([_page([
+        _thread("T1", 101, resolved=True, resolved_by=BOT),
+        _thread("T2", 102, resolved=True, resolved_by={"__typename": "User", "login": "alice"}),
+        _thread("T3", 103),
+        _thread("T4", 104, author={"__typename": "User", "login": "alice"}, resolved=True, resolved_by=BOT),
+    ])])
+
+    store = _dedup_store(post, [101, 102, 103, 104])
+
+    assert not store.seen(f"{101:012x}")
+    assert all(store.seen(f"{comment_id:012x}") for comment_id in (102, 103, 104))
+
+
+def test_resolved_threads_keep_suppressing_when_resolution_is_off():
+    post = MagicMock()
+
+    store = _dedup_store(post, [101])
+
+    assert store.seen(f"{101:012x}")
+    post.assert_not_called()
+
+
+def test_resolved_threads_keep_suppressing_when_the_thread_query_fails(enabled):
+    post = _graphql_double([(200, {}, json.dumps({"errors": [{"type": "RATE_LIMITED"}]}))])
+
+    store = _dedup_store(post, [101])
+
+    assert store.seen(f"{101:012x}")
