@@ -1826,6 +1826,42 @@ class GithubProvider(GitProvider):
                 f"Resolved {newly_resolved} thread(s) of addressed findings on pull request {self.pr_num}")
         return already_resolved + newly_resolved
 
+    def _root_comment_ids_of_self_resolved_threads(self) -> set[str]:
+        """Return the root comment IDs of PR-Agent's threads that PR-Agent resolved; empty on any error.
+
+        Only github.auto_resolve_fixed_inline_threads makes PR-Agent resolve finding threads, so the
+        query runs only while it is on.
+        """
+        if not _as_bool_setting(get_settings().get("GITHUB.AUTO_RESOLVE_FIXED_INLINE_THREADS", False)):
+            return set()
+        try:
+            return {
+                str(root["fullDatabaseId"]) for thread in self._review_threads_with_root_comment()
+                if isinstance(thread, dict) and thread.get("isResolved") is True
+                and self._is_agent_actor(thread.get("resolvedBy"))
+                and (root := self._thread_root(thread)) and self._is_agent_actor(root.get("author"))
+            }
+        except Exception as e:
+            get_logger().warning(f"Could not list the threads PR-Agent resolved, error: {e}")
+            return set()
+
+    @staticmethod
+    def _thread_root(thread: dict) -> dict:
+        roots = (thread.get("comments") or {}).get("nodes") or []
+        return roots[0] if roots and isinstance(roots[0], dict) else {}
+
+    def _is_agent_actor(self, actor) -> bool:
+        if not isinstance(actor, dict):
+            return False
+        login = actor.get("login")
+        # GraphQL names a GitHub App by its bare slug; REST and the agent login use `<slug>[bot]`.
+        if actor.get("__typename") == "Bot" and isinstance(login, str):
+            login = f"{login}[bot]"
+        try:
+            return self.is_comment_authored_by_pr_agent({"author": {"login": login}})
+        except RuntimeError:
+            return False
+
     def _review_threads_with_root_comment(self):
         owner, repo_name = self.repo.split("/")
         query = """
@@ -1837,6 +1873,7 @@ class GithubProvider(GitProvider):
                         nodes {
                             id
                             isResolved
+                            resolvedBy { __typename login }
                             comments(first: 1) { nodes { fullDatabaseId body author { __typename login } } }
                         }
                     }
@@ -1862,21 +1899,12 @@ class GithubProvider(GitProvider):
     def _is_own_finding_thread(self, thread, comment_ids: set[str]) -> bool:
         if not isinstance(thread, dict):
             return False
-        roots = (thread.get("comments") or {}).get("nodes") or []
-        root = roots[0] if roots and isinstance(roots[0], dict) else {}
+        root = self._thread_root(thread)
         body = root.get("body")
         if str(root.get("fullDatabaseId")) not in comment_ids \
                 or not isinstance(body, str) or not KEY_ISSUE_LOCATION_MARKER_RE.search(body):
             return False
-        author = root.get("author") or {}
-        login = author.get("login")
-        # GraphQL names a GitHub App by its bare slug; REST and the agent login use `<slug>[bot]`.
-        if author.get("__typename") == "Bot" and isinstance(login, str):
-            login = f"{login}[bot]"
-        try:
-            return self.is_comment_authored_by_pr_agent({"author": {"login": login}})
-        except RuntimeError:
-            return False
+        return self._is_agent_actor(root.get("author"))
 
     def _resolve_review_thread(self, thread_id: str) -> None:
         mutation = """
@@ -2187,12 +2215,19 @@ class GithubProvider(GitProvider):
         return super().get_issue_comments_newest_first()
 
     def get_persistent_comment_bodies(self) -> list[str]:
-        """Return existing inline review bodies for cross-run deduplication."""
+        """Return existing inline review bodies for cross-run deduplication.
+
+        Threads PR-Agent opened and resolved itself are left out, so a finding raised again gets a new thread;
+        a thread anyone else resolved keeps suppressing its finding.
+        """
         bodies = self.get_recent_inline_comment_bodies()
         seen = set(bodies)
         if self.pr is None:
             return bodies
+        self_resolved = self._root_comment_ids_of_self_resolved_threads()
         for comment in self.pr.get_comments():
+            if str(getattr(comment, "id", "")) in self_resolved:
+                continue
             body = getattr(comment, "body", None)
             if isinstance(body, str) and body and body not in seen:
                 bodies.append(body)

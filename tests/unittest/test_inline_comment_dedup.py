@@ -1354,6 +1354,43 @@ def test_release_before_the_load_survives_it():
         assert not store.seen("a1b2c3d4e5f6")
 
 
+def _gitlab_thread(fingerprint, *, resolved_by=None, author_id=71):
+    note = {"body": f"finding\n\n<!-- pr-agent-dedup: {fingerprint} -->", "resolvable": True,
+            "resolved": resolved_by is not None, "author": {"id": author_id}}
+    if resolved_by is not None:
+        note["resolved_by"] = {"id": resolved_by}
+    return SimpleNamespace(attributes={"notes": [note]})
+
+
+def _gitlab_store(discussions, own_user_id=71):
+    provider = GitLabProvider.__new__(GitLabProvider)
+    provider.id_mr = 7
+    provider.mr = SimpleNamespace(discussions=SimpleNamespace(list=lambda **_: discussions),
+                                  draft_notes=SimpleNamespace(list=lambda **_: []))
+    provider._get_own_user_id = lambda: own_user_id
+    return d.InlineCommentStore(provider)
+
+
+def test_gitlab_thread_pr_agent_resolved_in_an_earlier_run_does_not_suppress_its_finding():
+    store = _gitlab_store([
+        _gitlab_thread("a1b2c3d4e5f6", resolved_by=71),
+        _gitlab_thread("b1b2c3d4e5f6", resolved_by=99),
+        _gitlab_thread("c1b2c3d4e5f6"),
+        _gitlab_thread("e1b2c3d4e5f6", resolved_by=71, author_id=99),
+    ])
+
+    assert not store.seen("a1b2c3d4e5f6")
+    assert store.seen("b1b2c3d4e5f6")
+    assert store.seen("c1b2c3d4e5f6")
+    assert store.seen("e1b2c3d4e5f6")
+
+
+def test_gitlab_resolved_thread_stays_suppressive_when_pr_agent_user_is_unknown():
+    store = _gitlab_store([_gitlab_thread("a1b2c3d4e5f6", resolved_by=71)], own_user_id=None)
+
+    assert store.seen("a1b2c3d4e5f6")
+
+
 def test_release_leaves_every_other_thread_suppressive():
     store = d.InlineCommentStore(MagicMock())
     with patch.object(d, "iter_existing_inline_comment_bodies", return_value=[

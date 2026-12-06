@@ -378,7 +378,9 @@ With `github.auto_resolve_fixed_inline_threads` or `gitlab.auto_resolve_fixed_in
 Threads that people opened stay open. A finding is matched to its thread through the inline comment it was published
 as. On GitHub, a finding without a stored thread link keeps its thread open; resolving a thread needs the
 `contents: write` permission. On GitLab, such a finding matches PR-Agent's threads on its lines instead, but never
-the thread of a finding that is still open.
+the thread of a finding that is still open. If a later review raises a finding again after PR-Agent resolved its
+thread, PR-Agent posts it in a new thread; a thread that someone else resolved keeps the finding out of inline
+comments.
 
 ## Usage Tips
 
