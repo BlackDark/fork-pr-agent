@@ -2048,7 +2048,8 @@ class GitLabProvider(GitProvider):
             return None
 
     def is_head_stale_against_base(self) -> bool | None:
-        """Return whether any file in the PR changed on the base branch after the head's last CI run.
+        """Return whether any file in the PR changed on the base branch after the head's last CI run,
+        or after the head was pushed when it has no pipeline.
 
         Returns True (stale), False (not stale), or None if unsupported or on error.
         """
@@ -2086,8 +2087,8 @@ class GitLabProvider(GitProvider):
                 if created_at:
                     ref_dt = _parse_gitlab_iso_datetime(created_at)
 
-            # The head commit's dates are set by its author, so without a pipeline timestamp
-            # the staleness is unknown rather than guessed.
+            if ref_dt is None:
+                ref_dt = self._head_push_time()
             if ref_dt is None:
                 return None
 
@@ -2125,6 +2126,19 @@ class GitLabProvider(GitProvider):
         except Exception as e:
             get_logger().warning(f"Failed to check GitLab head staleness: {e}")
             return None
+
+    def _head_push_time(self) -> datetime | None:
+        """Return when the reviewed head reached the MR, from its diff version; None when no version carries it.
+
+        The head commit's own dates are set by its author, so a forward-dated commit must not stand in for it.
+        """
+        head_sha = self.get_pr_head_sha()
+        if not head_sha:
+            return None
+        for version in self.mr.diffs.list(page=1, per_page=100, get_all=False):
+            if getattr(version, "head_commit_sha", None) == head_sha:
+                return _parse_gitlab_iso_datetime(getattr(version, "created_at", None))
+        return None
 
     def are_all_authors_human(self) -> bool | None:
         """Return whether the PR author and every commit author are human (not bot accounts).
