@@ -705,15 +705,47 @@ def test_gitlab_ci_status_keeps_unexplained_pipeline_failures():
         assert provider.get_head_ci_status() == "failed"
 
 
-def test_gitlab_staleness_is_unknown_without_a_pipeline_timestamp():
+def _gitlab_provider_without_pipeline(versions):
     provider = _make_gitlab_provider(head_pipeline=None)
     provider.mr.target_branch = "main"
+    provider.mr.diffs = SimpleNamespace(list=lambda **kwargs: versions)
     provider.get_diff_files = lambda: [SimpleNamespace(filename="app/main.py")]
     project = MagicMock()
     provider.gl.projects.get.return_value = project
+    return provider, project
+
+
+def _version(head_sha, created_at):
+    return SimpleNamespace(head_commit_sha=head_sha, created_at=created_at)
+
+
+def _base_commit(committed_date, path):
+    return SimpleNamespace(committed_date=committed_date,
+                           diff=lambda **kwargs: [{"new_path": path, "old_path": path}])
+
+
+def test_gitlab_staleness_without_a_pipeline_compares_against_the_head_push_time():
+    provider, project = _gitlab_provider_without_pipeline([
+        _version("glhead123", "2026-01-01T12:00:00.000Z"),
+        _version("older", "2026-01-01T09:00:00.000Z"),
+    ])
+    project.commits.list.return_value = [_base_commit("2026-01-01T12:15:00Z", "app/main.py")]
+
+    assert provider.is_head_stale_against_base() is True
+    assert project.commits.list.call_args.kwargs["since"].startswith("2026-01-01T12:00:00")
+
+
+def test_gitlab_staleness_without_a_pipeline_ignores_base_commits_before_the_push():
+    provider, project = _gitlab_provider_without_pipeline([_version("glhead123", "2026-01-01T12:00:00.000Z")])
+    project.commits.list.return_value = [_base_commit("2026-01-01T11:00:00Z", "app/main.py")]
+
+    assert provider.is_head_stale_against_base() is False
+
+
+def test_gitlab_staleness_is_unknown_when_no_diff_version_carries_the_head():
+    provider, project = _gitlab_provider_without_pipeline([_version("older", "2026-01-01T09:00:00.000Z")])
 
     assert provider.is_head_stale_against_base() is None
-    project.commits.get.assert_not_called()
     project.commits.list.assert_not_called()
 
 
